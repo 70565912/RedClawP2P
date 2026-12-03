@@ -24,6 +24,7 @@ void Endpoint::on_open() {
     if (ending || connected) return;
     events.push_back({static_cast<uint32_t>(host ? RCP2P_ACCEPTED : RCP2P_CONNECTED), {}});
     connected=true;
+    progress.fetch_or(RCP2P_DATA_OPEN);
     cv.notify_all();
 }
 void Endpoint::on_writable() {
@@ -136,6 +137,8 @@ int32_t rcp2p_make_verifier(const char* pw,char* out,size_t capacity) {
 }
 int32_t rcp2p_server_listen(const rcp2p_options_t* o,rcp2p_server_t** h) { return start(o,h,true); }
 int32_t rcp2p_client_connect(const rcp2p_options_t* o,rcp2p_client_t** h) { return start(o,h,false); }
+uint32_t rcp2p_server_progress(const rcp2p_server_t* h) { return h ? h->endpoint->progress.load() : 0; }
+uint32_t rcp2p_client_progress(const rcp2p_client_t* h) { return h ? h->endpoint->progress.load() : 0; }
 int32_t rcp2p_server_wait_event(rcp2p_server_t* h,uint32_t ms,rcp2p_event_t** out) {return wait(h,ms,out);}
 int32_t rcp2p_client_wait_event(rcp2p_client_t* h,uint32_t ms,rcp2p_event_t** out) {return wait(h,ms,out);}
 int32_t rcp2p_event_read(const rcp2p_event_t* ev,rcp2p_event_view_t* v) {

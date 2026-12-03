@@ -1,0 +1,22 @@
+{
+  "peer": "designated remote Host",
+  "coordination": "existing authenticated RedClawDesktop Agent channel",
+  "version": "0.1.1",
+  "confirmed_sha256": "759EA266AC05E0AC880C07B9CD66CB98319702E362B89F188A55BD88EEC89190",
+  "earlier_attempt": {
+    "echo": false,
+    "server_progress": "unconfirmed",
+    "local_client_progress": "0x03"
+  },
+  "final_remote_check": {
+    "echo": "not executed",
+    "verified_archive": true,
+    "server_started": false,
+    "progress": "not measured",
+    "reason": "remote Agent reported network restriction for public DHT",
+    "ready": "not observed",
+    "selected_path": "not measured"
+  },
+  "remote_receipt": "remote Agent reports a protected local receipt",
+  "migration_gate": "pending"
+}

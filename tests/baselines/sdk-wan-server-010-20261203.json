@@ -1,0 +1,18 @@
+{
+  "peer": "designated remote Desktop Host",
+  "coordination": "RedClawDesktop Agent over existing authenticated session",
+  "candidate": "0.1.0",
+  "verified_package": true,
+  "independent_C_consumer_build": true,
+  "initial_server_result": "RCP2P_INTERNAL before READY",
+  "retry_server_ready": true,
+  "retry_changes": [
+    "explicit local IPv4 interface",
+    "isolated working directory"
+  ],
+  "causal_setting": "undetermined",
+  "server_deadline": "2026-12-03T12:00:42+08:00",
+  "server_echo": false,
+  "client_echo": false,
+  "source": "remote Agent final receipt and independent local C client"
+}

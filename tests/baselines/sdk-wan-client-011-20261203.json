@@ -1,0 +1,13 @@
+{
+  "progress": "0x03",
+  "role": "local installed C client",
+  "peer": "designated remote Host",
+  "started_at": "2026-12-03T12:04:00.6385595+08:00",
+  "duration_s": 180,
+  "exit": 1,
+  "selected_path": "none",
+  "echo": false,
+  "reason": "1",
+  "sdk_sha256": "ABB4D571F51CAB69E6B29D281E6E4A49539A9DE8CE835676187759EB8E0A102D",
+  "package_sha256": "759EA266AC05E0AC880C07B9CD66CB98319702E362B89F188A55BD88EEC89190"
+}

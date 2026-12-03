@@ -26,6 +26,7 @@ struct Endpoint {
     net::IceConnectivityWrapper ice;
     std::mutex mutex, send_mutex;
     std::condition_variable cv;
+    std::atomic<uint32_t> progress{0};
     std::deque<Item> events;
     size_t held_bytes=0, held_events=0;
     bool connected=false, ending=false, finished=false, terminal_delivered=false, writable_pending=false;

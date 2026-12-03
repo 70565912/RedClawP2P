@@ -1,0 +1,12 @@
+{
+  "role": "local installed C client",
+  "peer": "designated remote Host",
+  "started_at": "2026-12-03T11:57:02.0652285+08:00",
+  "duration_s": 180,
+  "exit": 1,
+  "selected_path": "none",
+  "echo": false,
+  "reason": "1",
+  "sdk_sha256": "11083563035B2BF74B5A98C96FD30538AB7819EC05D9E594EF7396F6D2C3FD17",
+  "package_sha256": "381E4FD4DFD170E7A244266CCF2EAF9E94344F6EE46EB264F31D6A96F7D6FE59"
+}

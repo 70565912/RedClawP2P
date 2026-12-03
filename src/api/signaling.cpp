@@ -57,7 +57,23 @@ void Endpoint::signal() {
     }
     svc::LibtorrentDhtRendezvousStoreOptions settings;
     settings.listen_address=bind;
-    svc::IndirectDhtRendezvousStore store(std::make_unique<svc::LibtorrentDhtRendezvousStore>(settings),nullptr);
+    std::unique_ptr<svc::LibtorrentDhtRendezvousStore> backend;
+    try {
+        backend=std::make_unique<svc::LibtorrentDhtRendezvousStore>(settings);
+    } catch (const std::runtime_error&) {
+        stop(RCP2P_DHT_STARTUP);
+        return;
+    }
+    for (;;) {
+        backend->advance();
+        const auto status=backend->diagnostics_snapshot();
+        if (status.listen_ready) break;
+        if (status.listen_startup_failed) { stop(RCP2P_DHT_STARTUP); return; }
+        std::unique_lock lock(mutex);
+        if (cv.wait_for(lock,50ms,[&]{return ending;})) return;
+    }
+    progress.fetch_or(RCP2P_UDP_READY);
+    svc::IndirectDhtRendezvousStore store(std::move(backend),nullptr);
     svc::DhtRendezvousClient signals(store);
     svc::DhtRendezvousConfig config{service,pairing};
     svc::ConnectionNegotiationCoordinator negotiation(host ? svc::ConnectionNegotiationRole::kHost : svc::ConnectionNegotiationRole::kController);
@@ -129,6 +145,7 @@ void Endpoint::signal() {
         if (publishing && now>=next_put) {
             const auto result=signals.publish_signal_snapshot(config,local,&error);
             if (result.state==svc::DhtPublishState::kSucceeded) {
+                progress.fetch_or(RCP2P_DHT_PUBLISHED);
                 publishing=false;
                 if (local.description_type=="request") (void)negotiation.mark_controller_request_published();
                 if (local.description_type=="answer") (void)negotiation.mark_local_answer_published();
@@ -141,6 +158,7 @@ void Endpoint::signal() {
         next_fetch=now+400ms;
         auto remote=signals.fetch_signal_snapshot(config,host?"controller":"host",seen,&error);
         if (!remote) continue;
+        progress.fetch_or(RCP2P_PEER_OBSERVED);
         seen=remote->revision;
         if (host && remote->description_type=="request" && !started) {
             if (!negotiation.observe_controller_request(remote->connection_request_tag).accepted()) continue;
@@ -150,6 +168,7 @@ void Endpoint::signal() {
             local.generation=revision;
             deadline=now+timeout;
             if (!ice.startGathering(gathering,&error)) {stop(RCP2P_NETWORK);break;}
+            progress.fetch_or(RCP2P_ICE_STARTED);
             started=true;
             continue;
         }
@@ -163,12 +182,16 @@ void Endpoint::signal() {
             local.generation=remote->generation;
             remote_instance=remote->publisher_instance_id;
             publishing=false;
-            if (!ice.startGathering(gathering,&error) || !ice.applyRemoteDescription(remote->description_sdp,true,&error)) {stop(RCP2P_NETWORK);break;}
+            if (!ice.startGathering(gathering,&error)) {stop(RCP2P_NETWORK);break;}
+            progress.fetch_or(RCP2P_ICE_STARTED);
+            if (!ice.applyRemoteDescription(remote->description_sdp,true,&error)) {stop(RCP2P_NETWORK);break;}
+            progress.fetch_or(RCP2P_REMOTE_SDP);
             (void)negotiation.mark_remote_offer_applied();
             started=remote_applied=true;
         } else if (host && started && remote->description_type=="answer" && !remote_applied) {
             if (!negotiation.observe_controller_answer(remote->generation,remote->connection_request_tag,remote->answered_description_tag,remote_tag).accepted()) continue;
             if (!ice.applyRemoteDescription(remote->description_sdp,false,&error)) {stop(RCP2P_NETWORK);break;}
+            progress.fetch_or(RCP2P_REMOTE_SDP);
             (void)negotiation.mark_remote_answer_applied(remote_tag);
             remote_applied=true;
         }
@@ -177,7 +200,10 @@ void Endpoint::signal() {
         for (const auto& line:remote->candidate_lines) {
             auto split=line.find('\t');
             if (split!=std::string::npos && !remote_candidates.contains(line) &&
-                ice.applyRemoteCandidate(line.substr(split+1),line.substr(0,split),&error)) remote_candidates.insert(line);
+                ice.applyRemoteCandidate(line.substr(split+1),line.substr(0,split),&error)) {
+                remote_candidates.insert(line);
+                progress.fetch_or(RCP2P_REMOTE_CANDIDATE);
+            }
         }
     }
 }

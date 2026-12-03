@@ -21,12 +21,15 @@ int main(int argc, char **argv) {
     options.pairing_secret = getenv("RCP2P_PAIRING_SECRET");
     options.credential = getenv("RCP2P_PASSWORD");
     options.stun_or_turn_uri = getenv("RCP2P_ICE_URI");
+    options.bind_ipv4 = getenv("RCP2P_BIND_IPV4");
     if (getenv("RCP2P_ICE_PORT")) {
         char *end = NULL;
         long port = strtol(getenv("RCP2P_ICE_PORT"), &end, 10);
         if (!end || *end || port < 1 || port > 65535) return 2;
         options.ice_udp_port = (uint16_t)port;
     }
+    if (getenv("RCP2P_UPNP") && strcmp(getenv("RCP2P_UPNP"), "1") == 0)
+        options.enable_upnp = 1;
 #ifdef ECHO_SERVER
     if (rcp2p_make_verifier(options.credential, verifier, sizeof(verifier)) != RCP2P_OK) return 2;
     options.credential = verifier;
@@ -34,7 +37,10 @@ int main(int argc, char **argv) {
 #else
     status = rcp2p_client_connect(&options, &client);
 #endif
-    if (status != RCP2P_OK) return 2;
+    if (status != RCP2P_OK) {
+        fprintf(stderr, "endpoint_start reason=%d\n", status);
+        return 2;
+    }
     time_t end_time = time(NULL) + 210;
     while (time(NULL) < end_time && !success) {
         rcp2p_event_t *event = NULL;
@@ -44,6 +50,10 @@ int main(int argc, char **argv) {
         if (status == RCP2P_TIMEOUT) continue;
         if (status != RCP2P_OK) break;
         if (rcp2p_event_read(event, &view) != RCP2P_OK) { rcp2p_event_release(event); break; }
+        if (view.kind == RCP2P_READY) {
+            puts("SDK_SERVER_READY");
+            fflush(stdout);
+        }
         if (view.kind == RCP2P_CONNECTED || view.kind == RCP2P_ACCEPTED) {
             rcp2p_transport_stats_t stats = {0};
             stats.struct_size = sizeof(stats);
@@ -74,6 +84,7 @@ int main(int argc, char **argv) {
         rcp2p_event_release(event);
         if (status != RCP2P_OK) break;
     }
+    printf("progress=0x%02x\n", (unsigned)(server ? rcp2p_server_progress(server) : rcp2p_client_progress(client)));
     rcp2p_server_release(server);
     rcp2p_client_release(client);
     puts(success ? "binary_echo=passed" : "binary_echo=failed");

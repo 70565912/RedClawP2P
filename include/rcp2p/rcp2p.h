@@ -22,7 +22,12 @@ typedef struct rcp2p_event rcp2p_event_t;
 typedef struct rcp2p_session rcp2p_session_t;
 typedef int32_t rcp2p_result_t;
 enum { RCP2P_OK, RCP2P_TIMEOUT, RCP2P_END, RCP2P_INVALID, RCP2P_INTERNAL,
-       RCP2P_NETWORK, RCP2P_AUTH, RCP2P_WOULD_BLOCK, RCP2P_LIMIT, RCP2P_INCOMPATIBLE };
+       RCP2P_NETWORK, RCP2P_AUTH, RCP2P_WOULD_BLOCK, RCP2P_LIMIT, RCP2P_INCOMPATIBLE,
+       RCP2P_DHT_STARTUP };
+/* Monotonic milestones for this endpoint. No peer addresses or credentials are exposed. */
+enum { RCP2P_UDP_READY=1u, RCP2P_DHT_PUBLISHED=2u, RCP2P_PEER_OBSERVED=4u,
+       RCP2P_ICE_STARTED=8u, RCP2P_REMOTE_SDP=16u, RCP2P_REMOTE_CANDIDATE=32u,
+       RCP2P_DATA_OPEN=64u };
 enum { RCP2P_READY=1, RCP2P_ACCEPTED, RCP2P_CONNECTED, RCP2P_MESSAGE,
        RCP2P_WRITABLE, RCP2P_CLOSED, RCP2P_CONNECT_FAILED };
 enum { RCP2P_DATA=1, RCP2P_BINARY=1 };
@@ -55,6 +60,8 @@ RCP2P_API uint32_t RCP2P_CALL rcp2p_abi_version(void);
 RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_make_verifier(const char *password, char *out, size_t capacity);
 RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_server_listen(const rcp2p_options_t *, rcp2p_server_t **);
 RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_client_connect(const rcp2p_options_t *, rcp2p_client_t **);
+RCP2P_API uint32_t RCP2P_CALL rcp2p_server_progress(const rcp2p_server_t *);
+RCP2P_API uint32_t RCP2P_CALL rcp2p_client_progress(const rcp2p_client_t *);
 /* One event consumer per endpoint. Timeout is in milliseconds. */
 RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_server_wait_event(rcp2p_server_t *, uint32_t, rcp2p_event_t **);
 RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_client_wait_event(rcp2p_client_t *, uint32_t, rcp2p_event_t **);
