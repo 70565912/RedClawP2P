@@ -48,7 +48,9 @@ void Endpoint::signal() {
     gathering.initiate_offer=host;
     gathering.data_channels={net::DataChannelKind::kControl,data_channel};
     gathering.bind_address=bind;
-    if (!uri.empty()) gathering.ice_servers={uri};
+    gathering.ice_servers=ice_servers;
+    // Peer descriptions and candidates can arrive many seconds apart over the public DHT.
+    gathering.initial_check_window_ms=120000;
     if (port) gathering.port_range_begin=gathering.port_range_end=port;
     if (upnp) {
         auto m=svc::attempt_upnp_udp_port_mapping(port,"RedClawP2P",bind);
@@ -73,6 +75,7 @@ void Endpoint::signal() {
         if (cv.wait_for(lock,50ms,[&]{return ending;})) return;
     }
     progress.fetch_or(RCP2P_UDP_READY);
+    auto* native_store=backend.get(); // Owned by store for the rest of this worker.
     svc::IndirectDhtRendezvousStore store(std::move(backend),nullptr);
     svc::DhtRendezvousClient signals(store);
     svc::DhtRendezvousConfig config{service,pairing};
@@ -87,9 +90,20 @@ void Endpoint::signal() {
     uint64_t seen=0;
     Clock::time_point deadline=host ? Clock::time_point::max() : Clock::now()+timeout;
     auto next_fetch=Clock::now(), next_put=next_fetch;
+    auto next_refresh=Clock::time_point::max(), next_stats=next_fetch;
     bool publishing=false, started=false, remote_applied=false;
+    bool first_description_published=false;
     std::string remote_instance;
     std::set<std::string> remote_candidates;
+    const auto standby_tag=svc::derive_dht_description_tag(*instance);
+    auto select_offer_lease=[&](const std::string& request_tag) {
+        if (!negotiation.observe_controller_request(request_tag).accepted()) return false;
+        if (!local.description_sdp.empty() &&
+            !negotiation.begin_host_generation(local.generation,
+                svc::derive_dht_description_tag(local.description_sdp)).accepted()) return false;
+        local.connection_request_tag=request_tag;
+        return true;
+    };
     if (!host) {
         local.description_type="request";
         local.description_sdp=*instance;
@@ -98,6 +112,13 @@ void Endpoint::signal() {
         local.revision=++revision;
         publishing=true;
     } else {
+        local.description_type="offer";
+        local.generation=revision;
+        if (!select_offer_lease(standby_tag)) {stop(RCP2P_INTERNAL);return;}
+        std::string error;
+        if (!ice.startGathering(gathering,&error)) {stop(RCP2P_NETWORK);return;}
+        progress.fetch_or(RCP2P_ICE_STARTED);
+        started=true;
         std::lock_guard lock(mutex);
         events.push_back({RCP2P_READY,{}});
         cv.notify_all();
@@ -121,12 +142,20 @@ void Endpoint::signal() {
             break;
         }
         store.advance();
+        if (now>=next_stats) {
+            native_store->pump_alerts(0ms);
+            auto stats=native_store->diagnostics_snapshot();
+            if (stats.dht_nodes>0) progress.fetch_or(RCP2P_DHT_ROUTED);
+            if (stats.mutable_get_response_count>0) progress.fetch_or(RCP2P_DHT_LOOKUP_RESPONSE);
+            next_stats=now+5s;
+        }
         config.now_unix=static_cast<uint64_t>(std::time(nullptr));
         // Serialize immutable cumulative snapshots. Pending puts must reuse their ciphertext.
         if (started && !publishing) {
             std::lock_guard lock(state->lock);
             if (!state->sdp.empty() && (local.description_sdp!=state->sdp || local.candidate_lines!=state->candidates ||
-                 local.candidates_complete!=state->complete || local.acknowledged_answer_tag!=negotiation.outbound_answer_acknowledgement())) {
+                 local.candidates_complete!=state->complete || local.acknowledged_answer_tag!=negotiation.outbound_answer_acknowledgement() ||
+                 now>=next_refresh)) {
                 local.description_sdp=state->sdp;
                 local.candidate_lines=state->candidates;
                 local.candidates_complete=state->complete;
@@ -138,6 +167,14 @@ void Endpoint::signal() {
                 }
                 local.acknowledged_answer_tag=negotiation.outbound_answer_acknowledgement();
                 local.revision=++revision;
+                if (!first_description_published) {
+                    auto description=local;
+                    description.candidate_lines.clear();
+                    auto plan=svc::plan_dht_initial_snapshot(description,state->candidates,&error);
+                    if (!plan) {stop(RCP2P_NETWORK);break;}
+                    local.candidate_lines=std::move(plan->candidate_lines);
+                    if (local.candidate_lines.size()<state->candidates.size()) local.candidates_complete=false;
+                }
                 publishing=true;
                 next_put=now;
             }
@@ -147,9 +184,16 @@ void Endpoint::signal() {
             if (result.state==svc::DhtPublishState::kSucceeded) {
                 progress.fetch_or(RCP2P_DHT_PUBLISHED);
                 publishing=false;
+                if (local.description_type!="request") first_description_published=true;
+                next_refresh=now+90s;
                 if (local.description_type=="request") (void)negotiation.mark_controller_request_published();
                 if (local.description_type=="answer") (void)negotiation.mark_local_answer_published();
             } else if (result.state==svc::DhtPublishState::kPermanentFailure) {
+                if (result.failure==svc::DhtPublishFailure::kExpired && host && !remote_applied) {
+                    local.revision=++revision;
+                    next_put=now;
+                    continue;
+                }
                 stop(RCP2P_NETWORK);break;
             }
             next_put=now+(result.state==svc::DhtPublishState::kRetryableFailure ? 1500ms : 100ms);
@@ -160,23 +204,26 @@ void Endpoint::signal() {
         if (!remote) continue;
         progress.fetch_or(RCP2P_PEER_OBSERVED);
         seen=remote->revision;
-        if (host && remote->description_type=="request" && !started) {
-            if (!negotiation.observe_controller_request(remote->connection_request_tag).accepted()) continue;
-            local.connection_request_tag=remote->connection_request_tag;
-            local.description_type="offer";
-            remote_instance=remote->publisher_instance_id;
-            local.generation=revision;
-            deadline=now+timeout;
-            if (!ice.startGathering(gathering,&error)) {stop(RCP2P_NETWORK);break;}
-            progress.fetch_or(RCP2P_ICE_STARTED);
-            started=true;
+        if (host && remote->description_type=="request" && !remote_applied) {
+            // Request-driven clients require their own tag on the same ICE offer.
+            if (remote->connection_request_tag!=local.connection_request_tag &&
+                remote->connection_request_tag==svc::derive_dht_description_tag(remote->description_sdp) &&
+                select_offer_lease(remote->connection_request_tag) && !local.description_sdp.empty()) {
+                local.revision=++revision;
+                publishing=true;
+                next_put=now;
+            }
             continue;
         }
-        if (remote->connection_request_tag!=local.connection_request_tag ||
-            (!remote_instance.empty() && remote_instance!=remote->publisher_instance_id)) continue;
+        if (!remote_instance.empty() && remote_instance!=remote->publisher_instance_id) continue;
         const auto remote_tag=svc::derive_dht_description_tag(remote->description_sdp);
         if (!host && remote->description_type=="offer" && !started) {
-            if (!negotiation.observe_host_offer(remote->generation,remote->connection_request_tag,remote_tag).accepted()) continue;
+            const bool completed=svc::should_skip_completed_dht_host_offer_on_fresh_controller(0,remote->acknowledged_answer_tag);
+            if (completed) continue;
+            const auto adoption=svc::decide_persistent_host_offer_adoption({
+                .offered_host_instance_id=remote->publisher_instance_id, .offered_generation=remote->generation});
+            if (!negotiation.observe_host_offer(remote->generation,remote->connection_request_tag,remote_tag,adoption).accepted()) continue;
+            local.connection_request_tag=remote->connection_request_tag;
             local.description_type="answer";
             local.answered_description_tag=remote_tag;
             local.generation=remote->generation;
@@ -189,13 +236,20 @@ void Endpoint::signal() {
             (void)negotiation.mark_remote_offer_applied();
             started=remote_applied=true;
         } else if (host && started && remote->description_type=="answer" && !remote_applied) {
+            // An answer to the standby offer may cross a request-tag update in the DHT.
+            if (remote->connection_request_tag!=local.connection_request_tag &&
+                (remote->connection_request_tag!=standby_tag || remote->generation!=local.generation ||
+                 local.description_sdp.empty() || remote->answered_description_tag!=svc::derive_dht_description_tag(local.description_sdp) ||
+                 !select_offer_lease(standby_tag))) continue;
             if (!negotiation.observe_controller_answer(remote->generation,remote->connection_request_tag,remote->answered_description_tag,remote_tag).accepted()) continue;
             if (!ice.applyRemoteDescription(remote->description_sdp,false,&error)) {stop(RCP2P_NETWORK);break;}
             progress.fetch_or(RCP2P_REMOTE_SDP);
             (void)negotiation.mark_remote_answer_applied(remote_tag);
             remote_applied=true;
+            remote_instance=remote->publisher_instance_id;
+            deadline=now+timeout;
         }
-        if (!remote_applied || remote->generation!=local.generation ||
+        if (!remote_applied || remote->connection_request_tag!=local.connection_request_tag || remote->generation!=local.generation ||
             remote_tag!=(host ? negotiation.answer_description_tag() : negotiation.offer_description_tag())) continue;
         for (const auto& line:remote->candidate_lines) {
             auto split=line.find('\t');

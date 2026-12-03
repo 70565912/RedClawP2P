@@ -21,6 +21,12 @@ int main(int argc, char **argv) {
     options.pairing_secret = getenv("RCP2P_PAIRING_SECRET");
     options.credential = getenv("RCP2P_PASSWORD");
     options.stun_or_turn_uri = getenv("RCP2P_ICE_URI");
+    if (getenv("RCP2P_TIMEOUT_SECONDS")) {
+        char *end = NULL;
+        long seconds = strtol(getenv("RCP2P_TIMEOUT_SECONDS"), &end, 10);
+        if (!end || *end || seconds < 1 || seconds > 1800) return 2;
+        options.connect_timeout_ms = (uint32_t)seconds * 1000;
+    }
     options.bind_ipv4 = getenv("RCP2P_BIND_IPV4");
     if (getenv("RCP2P_ICE_PORT")) {
         char *end = NULL;
@@ -41,7 +47,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "endpoint_start reason=%d\n", status);
         return 2;
     }
-    time_t end_time = time(NULL) + 210;
+    time_t end_time = time(NULL) + (options.connect_timeout_ms ? options.connect_timeout_ms / 1000 : 180) + 30;
     while (time(NULL) < end_time && !success) {
         rcp2p_event_t *event = NULL;
         rcp2p_event_view_t view = {0};

@@ -5,9 +5,14 @@
 namespace sdk {
 Endpoint::Endpoint(const rcp2p_options_t& o, bool server)
     : host(server), service(o.service_id), pairing(o.pairing_secret), credential(o.credential),
-      uri(o.stun_or_turn_uri ? o.stun_or_turn_uri : "stun:stun.l.google.com:19302"),
       bind(o.bind_ipv4 ? o.bind_ipv4 : ""), port(o.ice_udp_port), upnp(o.enable_upnp!=0),
-      timeout(o.connect_timeout_ms ? o.connect_timeout_ms : 180000) {}
+      timeout(o.connect_timeout_ms ? o.connect_timeout_ms : 180000) {
+    if (!o.stun_or_turn_uri) {
+        ice_servers={"stun:stun.douyucdn.cn:18000","stun:stun.l.google.com:19302","stun:stun.cloudflare.com:3478"};
+    } else if (*o.stun_or_turn_uri) {
+        ice_servers.emplace_back(o.stun_or_turn_uri);
+    }
+}
 Endpoint::~Endpoint() {
     stop(RCP2P_OK);
     if (worker.joinable()) worker.join();

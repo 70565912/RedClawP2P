@@ -1,9 +1,11 @@
 set(prefix "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+set(runtime_dir "${prefix}/bin")
 if(CMAKE_INSTALL_CONFIG_NAME STREQUAL "Debug")
   set(suffix d)
   set(dep_variant debug/)
+  set(runtime_dir "${runtime_dir}/Debug")
 endif()
-set(binary "${prefix}/bin/redclaw_p2p-1${suffix}.dll")
+set(binary "${runtime_dir}/redclaw_p2p-1${suffix}.dll")
 # Resolve the import graph of the installed DLL, including indirect dependencies.
 file(GET_RUNTIME_DEPENDENCIES LIBRARIES "${binary}"
   DIRECTORIES "@VCPKG_INSTALLED_DIR@/@VCPKG_TARGET_TRIPLET@/${dep_variant}bin"
@@ -14,5 +16,5 @@ if(missing)
   message(FATAL_ERROR "Unresolved SDK runtime dependencies: ${missing}")
 endif()
 foreach(dep IN LISTS resolved)
-  file(INSTALL DESTINATION "${prefix}/bin" TYPE FILE FILES "${dep}")
+  file(INSTALL DESTINATION "${runtime_dir}" TYPE FILE FILES "${dep}")
 endforeach()

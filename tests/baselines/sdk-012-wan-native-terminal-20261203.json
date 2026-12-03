@@ -1,0 +1,51 @@
+{
+  "sdk": "0.1.2",
+  "archive_sha256": "7D738DAE75D597BDF6E7557381E1745D2680C70E0004577DB174699472EAD958",
+  "dll_sha256": "758259AC239C32658005ECA71CB4A9D8068E453A4E127394549D4E460B22C45F",
+  "topology": "two physical sites, user-authorized native remote terminal, independent installed C peers",
+  "tests": [
+    {
+      "server_bind": "explicit default IPv4",
+      "client_bind": "automatic",
+      "server": {
+        "progress": "0x109",
+        "binary_echo": false,
+        "exit_code": 1,
+        "ready": true,
+        "typed_error": null
+      },
+      "client": {
+        "role": "installed C client",
+        "start": "2026-12-03T12:37:27.7641409+08:00",
+        "duration_seconds": 180,
+        "exit_code": 1,
+        "progress": "0x183",
+        "selected_path": "none",
+        "binary_echo": false,
+        "terminal_reason": "1"
+      }
+    },
+    {
+      "server_bind": "automatic",
+      "client_bind": "working Controller IPv4",
+      "server": {
+        "progress": "0x1bf",
+        "binary_echo": false,
+        "exit_code": 1,
+        "ready": true,
+        "typed_error": "closed reason=5"
+      },
+      "client": {
+        "role": "installed C client",
+        "start": "2026-12-03T12:43:49.0213805+08:00",
+        "duration_seconds": 81,
+        "exit_code": 1,
+        "progress": "0x1bf",
+        "selected_path": "none",
+        "binary_echo": false,
+        "terminal_reason": "5"
+      }
+    }
+  ],
+  "passed": false
+}

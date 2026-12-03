@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RedClawP2P VERSION 0.1.1 LANGUAGES C CXX)
+project(RedClawP2P VERSION 0.1.3 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(LibDataChannel CONFIG REQUIRED)
@@ -30,7 +30,9 @@ endif()
 if(MSVC)
   target_compile_options(p2p PRIVATE /utf-8 /bigobj)
 endif()
-install(TARGETS p2p EXPORT RedClawP2PTargets RUNTIME DESTINATION bin LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
+# Several vcpkg Debug and Release dependencies share a DLL basename on Windows.
+install(TARGETS p2p EXPORT RedClawP2PTargets
+  RUNTIME DESTINATION "bin$<$<CONFIG:Debug>:/Debug>" LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
 install(FILES LICENSE THIRD_PARTY_NOTICES.md README.md DESTINATION share/RedClawP2P)
 foreach(port IN ITEMS abseil boost-json libdatachannel libjuice libsrtp libtorrent miniupnpc openssl protobuf zstd)

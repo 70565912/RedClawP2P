@@ -1,0 +1,27 @@
+{
+  "topology": "same machine, separate processes/directories, public DHT",
+  "wrong_password": false,
+  "passed": true,
+  "sdk_sha256": "758259AC239C32658005ECA71CB4A9D8068E453A4E127394549D4E460B22C45F",
+  "client_sdk_sha256": "758259AC239C32658005ECA71CB4A9D8068E453A4E127394549D4E460B22C45F",
+  "results": [
+    {
+      "role": "server",
+      "exit": 0,
+      "path": "direct",
+      "echo": true,
+      "auth_rejected": false,
+      "progress": "0x1ff",
+      "reason": null
+    },
+    {
+      "role": "client",
+      "exit": 0,
+      "path": "direct",
+      "echo": true,
+      "auth_rejected": false,
+      "progress": "0x1ff",
+      "reason": null
+    }
+  ]
+}

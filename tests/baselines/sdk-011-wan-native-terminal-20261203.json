@@ -1,0 +1,27 @@
+{
+  "version": "0.1.1-win-x64",
+  "archive_sha256": "759EA266AC05E0AC880C07B9CD66CB98319702E362B89F188A55BD88EEC89190",
+  "dll_sha256": "ABB4D571F51CAB69E6B29D281E6E4A49539A9DE8CE835676187759EB8E0A102D",
+  "server_sha256": "D2DC8CAE3A56859B3E9580A9EB3860A7F08F9CF2706988FCE2B8BDDE824C566E",
+  "coordination": "user-connected RedClaw WorkspaceControl, authorized native remote terminal",
+  "runtime_transfer_files": 13,
+  "runtime_transfer_verified_bytes": 27272192,
+  "server": {
+    "exit_code": 1,
+    "progress": "0x01",
+    "binary_echo": false,
+    "ready": true,
+    "selected_path": "none"
+  },
+  "client": {
+    "role": "installed C client",
+    "start": "2026-12-03T12:29:20.8842542+08:00",
+    "duration_seconds": 180,
+    "exit_code": 1,
+    "progress": "0x03",
+    "selected_path": "none",
+    "binary_echo": false,
+    "terminal_reason": "1"
+  },
+  "passed": false
+}

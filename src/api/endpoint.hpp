@@ -19,7 +19,8 @@ inline constexpr size_t max_message = 64*1024;
 struct Item { uint32_t kind; std::vector<uint8_t> data; };
 struct Endpoint {
     const bool host;
-    std::string service, pairing, credential, uri, bind;
+    std::string service, pairing, credential, bind;
+    std::vector<std::string> ice_servers;
     uint16_t port;
     bool upnp;
     std::chrono::milliseconds timeout;

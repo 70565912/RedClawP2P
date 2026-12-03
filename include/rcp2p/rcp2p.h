@@ -27,7 +27,7 @@ enum { RCP2P_OK, RCP2P_TIMEOUT, RCP2P_END, RCP2P_INVALID, RCP2P_INTERNAL,
 /* Monotonic milestones for this endpoint. No peer addresses or credentials are exposed. */
 enum { RCP2P_UDP_READY=1u, RCP2P_DHT_PUBLISHED=2u, RCP2P_PEER_OBSERVED=4u,
        RCP2P_ICE_STARTED=8u, RCP2P_REMOTE_SDP=16u, RCP2P_REMOTE_CANDIDATE=32u,
-       RCP2P_DATA_OPEN=64u };
+       RCP2P_DATA_OPEN=64u, RCP2P_DHT_ROUTED=128u, RCP2P_DHT_LOOKUP_RESPONSE=256u };
 enum { RCP2P_READY=1, RCP2P_ACCEPTED, RCP2P_CONNECTED, RCP2P_MESSAGE,
        RCP2P_WRITABLE, RCP2P_CLOSED, RCP2P_CONNECT_FAILED };
 enum { RCP2P_DATA=1, RCP2P_BINARY=1 };
@@ -46,7 +46,7 @@ typedef struct rcp2p_options {
     const char *bind_ipv4;
     uint16_t ice_udp_port; /* 0 selects an ephemeral port */
     uint16_t enable_upnp; /* requires explicit port */
-    uint32_t connect_timeout_ms; /* 0 selects 180000; server begins timeout at request */
+    uint32_t connect_timeout_ms; /* 0 selects 180000; server begins timeout at peer negotiation */
 } rcp2p_options_t;
 typedef struct rcp2p_event_view {
     uint32_t struct_size, kind;

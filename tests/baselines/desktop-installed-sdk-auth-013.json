@@ -1,0 +1,17 @@
+{
+  "sdk": "0.1.3",
+  "consumer": "RedClawDesktop",
+  "test": "redclaw_installed_p2p_integration_tests",
+  "package": "independently extracted Windows x64 development ZIP",
+  "archive_sha256": "8C809CCFFC90B6F77C06233DF469FF3B2DFD6C3876CB0AC576B4686932C920BB",
+  "release_dll_sha256": "B2B24B395986AB6E2FC355D11C0A4BF1847C2D317F7A019E34B7137B0E70C2C2",
+  "debug_dll_sha256": "4AB734716478FF7845C3CEFEC46BDD2E4BD58E5FCE8FB1F8E1A22059E143E4A7",
+  "debug_ctest_passed": true,
+  "release_ctest_passed": true,
+  "checks": [
+    "SDK verifier accepted by Desktop proof exchange",
+    "SDK listener accepts Desktop verifier and rejects malformed verifier"
+  ],
+  "original_mixed_debug_release_error": "0xc0000374",
+  "production_transport_switched": false
+}
