@@ -1,0 +1,12 @@
+{
+  "topology": "existing Desktop WAN session; controller-side only",
+  "utc": "2026-12-03T03:54:50.4842112+00:00",
+  "sample_seconds": 10.025,
+  "received_delta": 23,
+  "presented_delta": 0,
+  "gui_cpu_core_percent": 6.4,
+  "worker_cpu_core_percent": 3.9,
+  "counter_units": "CPU 100% is one logical core",
+  "controller_media_pacer_pending_depth_start": 0,
+  "controller_media_pacer_pending_depth_end": 0
+}
