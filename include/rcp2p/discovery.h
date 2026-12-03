@@ -4,6 +4,18 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/**
+ * @file discovery.h
+ * Mainline DHT record transport for applications providing their own
+ * signaling. server_listen/client_connect already handle discovery.
+ * External callers own the topic, lane, shared token, encrypted payload,
+ * revision sequence, and record expiry policy.
+ *
+ * Zero-initialize the options, set struct_size, and supply bootstrap nodes,
+ * listen addresses and deadlines in milliseconds. Check create for NULL.
+ * Drive the handle with advance/pump; inspect listen_ready before advertising
+ * listener readiness. Stop application calls and destroy the handle on exit.
+ */
 typedef struct rcp2p_dht rcp2p_dht;
 typedef struct {
     uint32_t struct_size;
@@ -12,12 +24,18 @@ typedef struct {
     const char *ipv4, *ipv6;
     int32_t port, publish_timeout_ms, fetch_timeout_ms, enable_ipv6;
 } rcp2p_dht_options;
+/* Publish inputs belong to the caller. topic and lane identify a stream;
+ * blob holds size bytes of already encrypted payload. revision orders its
+ * updates. expires is an absolute Unix timestamp in seconds. */
 typedef struct {
     const char *topic, *lane;
     const uint8_t *blob;
     size_t size;
     uint64_t revision, expires;
 } rcp2p_record;
+/* state: 0 pending, 1 succeeded, 2 retryable failure, 3 permanent failure.
+ * failure value 1 denotes expiry. Drive the store and recheck pending
+ * publications; succeeded confirms publication. */
 typedef struct { int32_t state, failure; uint64_t expires; } rcp2p_publication;
 typedef void (RCP2P_CALL *rcp2p_record_visitor)(void *, const rcp2p_record *);
 typedef struct {
@@ -74,13 +92,23 @@ typedef void (RCP2P_CALL *rcp2p_mapping_visitor)(void *, const rcp2p_mapping *);
 RCP2P_API rcp2p_dht *rcp2p_dht_create(const rcp2p_dht_options *, rcp2p_error *);
 RCP2P_API void rcp2p_dht_destroy(rcp2p_dht *);
 RCP2P_API void rcp2p_dht_advance(rcp2p_dht *);
+/* Probe a listener port (0 selects automatically). Success returns a candidate
+ * port and failure returns 0. Actual listener readiness comes from inspect.
+ * pump accepts a bounded wait in milliseconds; advance processes ready work. */
 RCP2P_API int32_t rcp2p_dht_select_port(int32_t requested, const char *ipv4, const char *ipv6, int32_t enable_ipv6,
                                         uint32_t *attempts, rcp2p_error *);
 RCP2P_API void rcp2p_dht_pump(rcp2p_dht *, int32_t timeout_ms);
 RCP2P_API int32_t rcp2p_dht_port(rcp2p_dht *);
 RCP2P_API rcp2p_publication rcp2p_dht_publish(rcp2p_dht *, const rcp2p_record *, const char *token, rcp2p_error *);
+/* Request a revision newer than after, using the matching topic, lane and
+ * token. A return of 1 means the visitor received a record synchronously.
+ * Zero can mean a pending lookup, no record or an error. Inspect error.detail
+ * where available. Copy any fields needed beyond the visit. */
 RCP2P_API int32_t rcp2p_dht_fetch(rcp2p_dht *, const char *topic, const char *lane, uint64_t after, const char *token,
                                     rcp2p_record_visitor, void *, rcp2p_error *);
+/* inspect provides listener and routing status. Its addresses and log entries
+ * can identify network details. map_udp returns 1 when the visitor ran:
+ * check mapping.mapped and the returned ports for actual mapping success. */
 RCP2P_API int32_t rcp2p_dht_inspect(rcp2p_dht *, rcp2p_status_visitor, void *);
 RCP2P_API int32_t rcp2p_map_udp(int32_t port, const char *description, const char *interface_address, rcp2p_mapping_visitor, void *);
 #ifdef __cplusplus
