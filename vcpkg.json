@@ -1,0 +1,1 @@
+{"name":"redclaw-p2p","version-semver":"0.1.0","dependencies":["openssl","boost-json","protobuf","zstd","miniupnpc",{"name":"libtorrent","default-features":false},{"name":"libdatachannel","features":["srtp"]}]}

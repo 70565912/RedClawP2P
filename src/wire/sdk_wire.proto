@@ -1,0 +1,25 @@
+syntax = "proto3";
+package rcp2p.wire;
+message AuthControl {
+  int32 schema_version = 1;
+  int32 type = 2;
+  string session_epoch = 3;
+  uint64 message_id = 4;
+  uint64 sent_at_ms = 5;
+  uint32 connection_auth_version = 85;
+  string auth_step = 86;
+  string auth_data = 87;
+}
+message DhtSignalSnapshot {
+  uint32 schema_version = 1;
+  string role = 2;
+  string description_type = 3;
+  bytes description_sdp = 4;
+  bytes publisher_instance_id = 5;
+  uint64 generation = 6;
+  string connection_request_tag = 7;
+  string answered_description_tag = 8;
+  string acknowledged_answer_tag = 9;
+  bool candidates_complete = 10;
+  repeated bytes candidate_lines = 11;
+}

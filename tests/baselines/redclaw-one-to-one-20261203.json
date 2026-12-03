@@ -1,0 +1,61 @@
+{
+  "desktop_source": "73385caff3d2bb79a75e7f5a9fe5a2b966c3617b",
+  "binary_sha256": "3255368725c3932b8cbd569f455739140ac0f6b4fb05d54213f6d97c932d7ee1",
+  "date": "2026-12-03T11:16:59.858602+08:00",
+  "test": "run-local-dual-gui-integration-test",
+  "topology": "two local processes, public DHT, native size, hidden GUI",
+  "test_ports": [
+    55342,
+    55343
+  ],
+  "driver_passed": false,
+  "failed_checks": [
+    "gui_playback",
+    "gui_decode_success"
+  ],
+  "sample": [
+    {
+      "role": "controller",
+      "captured": 0,
+      "encoded": 0,
+      "received": 541,
+      "gui_presented": 0
+    },
+    {
+      "role": "host",
+      "captured": 1485,
+      "encoded": 783,
+      "received": 0,
+      "gui_presented": 0
+    }
+  ],
+  "rates": {
+    "host_rates_line": {
+      "encode_fps": "28.0",
+      "receive_fps": "0.0",
+      "decode_fps": "0.0",
+      "transmit_fps": "28.0",
+      "synthetic_fps": "0.0",
+      "capture_fps": "44.5",
+      "render_fps": "0.0",
+      "source_fps": "44.5"
+    },
+    "controller_rates_line": {
+      "encode_fps": "0.0",
+      "receive_fps": "28.3",
+      "decode_fps": "0.0",
+      "transmit_fps": "0.0",
+      "synthetic_fps": "0.0",
+      "capture_fps": "0.0",
+      "render_fps": "0.0",
+      "source_fps": "0.0"
+    }
+  },
+  "focused_ctest": [
+    "connection_auth_integration_tests",
+    "ice_udp_mapping_tests",
+    "connection_auth_tests"
+  ],
+  "focused_passed": 3,
+  "cross_network_measured": false
+}

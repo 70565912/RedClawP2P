@@ -1,0 +1,184 @@
+#include "endpoint.hpp"
+#include "redclaw/service/connection_negotiation.h"
+#include "redclaw/service/upnp_port_mapping.h"
+#include <algorithm>
+#include <ctime>
+#include <set>
+#include <stdexcept>
+namespace sdk {
+using namespace std::chrono_literals;
+namespace {
+struct LocalSignals {
+    std::mutex lock;
+    std::string sdp;
+    std::vector<std::string> candidates;
+    bool complete=false;
+};
+}
+void Endpoint::signal() {
+    auto state=std::make_shared<LocalSignals>();
+    ice.onLocalDescription([state](const std::string& s,bool) {
+        std::lock_guard guard(state->lock);
+        state->sdp=s;
+    });
+    ice.onLocalCandidate([state](const std::string& s,const std::string& mid) {
+        std::lock_guard guard(state->lock);
+        auto row=mid+"\t"+s;
+        if (state->candidates.size()<64 && std::find(state->candidates.begin(),state->candidates.end(),row)==state->candidates.end())
+            state->candidates.push_back(std::move(row));
+    });
+    ice.onGatheringStateChanged([state](auto status) {
+        if (status==net::IceGatheringState::kComplete) {std::lock_guard guard(state->lock); state->complete=true;}
+    });
+    ice.onDataChannelOpen([this](auto channel) {
+        if (channel==data_channel) {
+            ice.setDataChannelBufferedAmountLowThreshold(channel,max_bytes/2);
+            on_open();
+        }
+    });
+    ice.onDataChannelBinaryMessage([this](auto ch,auto bytes){if (ch==data_channel) on_bytes(bytes);});
+    ice.onDataChannelWritable([this](auto ch){if (ch==data_channel) on_writable();});
+    ice.onDataChannelClosed([this](auto ch){if(ch==data_channel) stop(RCP2P_NETWORK);});
+    ice.onConnectionStateChanged([this](auto status) {
+        if (status==net::IceConnectionState::kFailed || status==net::IceConnectionState::kDisconnected)
+            stop(RCP2P_NETWORK);
+    });
+    if (!ice.requireConnectionAuthentication({host,credential})) {stop(RCP2P_AUTH);return;}
+    net::IceGatheringConfig gathering;
+    gathering.initiate_offer=host;
+    gathering.data_channels={net::DataChannelKind::kControl,data_channel};
+    gathering.bind_address=bind;
+    if (!uri.empty()) gathering.ice_servers={uri};
+    if (port) gathering.port_range_begin=gathering.port_range_end=port;
+    if (upnp) {
+        auto m=svc::attempt_upnp_udp_port_mapping(port,"RedClawP2P",bind);
+        if (m.mapped) gathering.udp_port_mapping=net::IceUdpPortMapping{
+            m.internal_ip,port,m.external_ip,static_cast<uint16_t>(m.external_port)};
+    }
+    svc::LibtorrentDhtRendezvousStoreOptions settings;
+    settings.listen_address=bind;
+    svc::IndirectDhtRendezvousStore store(std::make_unique<svc::LibtorrentDhtRendezvousStore>(settings),nullptr);
+    svc::DhtRendezvousClient signals(store);
+    svc::DhtRendezvousConfig config{service,pairing};
+    svc::ConnectionNegotiationCoordinator negotiation(host ? svc::ConnectionNegotiationRole::kHost : svc::ConnectionNegotiationRole::kController);
+    const auto instance=svc::make_dht_publisher_instance_id();
+    if (!instance) {stop(RCP2P_INTERNAL);return;}
+    svc::DhtSignalSnapshot local;
+    local.publisher_instance_id=*instance;
+    local.role=host ? "host" : "controller";
+    uint64_t revision=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    uint64_t seen=0;
+    Clock::time_point deadline=host ? Clock::time_point::max() : Clock::now()+timeout;
+    auto next_fetch=Clock::now(), next_put=next_fetch;
+    bool publishing=false, started=false, remote_applied=false;
+    std::string remote_instance;
+    std::set<std::string> remote_candidates;
+    if (!host) {
+        local.description_type="request";
+        local.description_sdp=*instance;
+        local.connection_request_tag=svc::derive_dht_description_tag(*instance);
+        if (!negotiation.begin_controller_request(local.connection_request_tag).accepted()) {stop(RCP2P_INTERNAL);return;}
+        local.revision=++revision;
+        publishing=true;
+    } else {
+        std::lock_guard lock(mutex);
+        events.push_back({RCP2P_READY,{}});
+        cv.notify_all();
+    }
+    for (;;) {
+        bool ready;
+        {
+            std::unique_lock lock(mutex);
+            if (cv.wait_for(lock,50ms,[&]{return ending;})) break;
+            ready=connected;
+        }
+        auto now=Clock::now();
+        if (!ready && now>=deadline) {stop(RCP2P_TIMEOUT);break;}
+        std::string error;
+        if (ice.authenticationState(&error)==redclaw::security::ConnectionAuthState::kRejected) {
+            stop(error=="protocol_version_incompatible" ? RCP2P_INCOMPATIBLE : RCP2P_AUTH);break;
+        }
+        if (ready && !publishing) {
+            std::unique_lock lock(mutex);
+            cv.wait(lock,[&]{return ending;});
+            break;
+        }
+        store.advance();
+        config.now_unix=static_cast<uint64_t>(std::time(nullptr));
+        // Serialize immutable cumulative snapshots. Pending puts must reuse their ciphertext.
+        if (started && !publishing) {
+            std::lock_guard lock(state->lock);
+            if (!state->sdp.empty() && (local.description_sdp!=state->sdp || local.candidate_lines!=state->candidates ||
+                 local.candidates_complete!=state->complete || local.acknowledged_answer_tag!=negotiation.outbound_answer_acknowledgement())) {
+                local.description_sdp=state->sdp;
+                local.candidate_lines=state->candidates;
+                local.candidates_complete=state->complete;
+                const auto tag=svc::derive_dht_description_tag(state->sdp);
+                if (host) {
+                    if (!negotiation.begin_host_generation(local.generation,tag).accepted()) {stop(RCP2P_NETWORK);break;}
+                } else {
+                    if (!negotiation.mark_local_answer_ready(tag)) {stop(RCP2P_NETWORK);break;}
+                }
+                local.acknowledged_answer_tag=negotiation.outbound_answer_acknowledgement();
+                local.revision=++revision;
+                publishing=true;
+                next_put=now;
+            }
+        }
+        if (publishing && now>=next_put) {
+            const auto result=signals.publish_signal_snapshot(config,local,&error);
+            if (result.state==svc::DhtPublishState::kSucceeded) {
+                publishing=false;
+                if (local.description_type=="request") (void)negotiation.mark_controller_request_published();
+                if (local.description_type=="answer") (void)negotiation.mark_local_answer_published();
+            } else if (result.state==svc::DhtPublishState::kPermanentFailure) {
+                stop(RCP2P_NETWORK);break;
+            }
+            next_put=now+(result.state==svc::DhtPublishState::kRetryableFailure ? 1500ms : 100ms);
+        }
+        if (now<next_fetch) continue;
+        next_fetch=now+400ms;
+        auto remote=signals.fetch_signal_snapshot(config,host?"controller":"host",seen,&error);
+        if (!remote) continue;
+        seen=remote->revision;
+        if (host && remote->description_type=="request" && !started) {
+            if (!negotiation.observe_controller_request(remote->connection_request_tag).accepted()) continue;
+            local.connection_request_tag=remote->connection_request_tag;
+            local.description_type="offer";
+            remote_instance=remote->publisher_instance_id;
+            local.generation=revision;
+            deadline=now+timeout;
+            if (!ice.startGathering(gathering,&error)) {stop(RCP2P_NETWORK);break;}
+            started=true;
+            continue;
+        }
+        if (remote->connection_request_tag!=local.connection_request_tag ||
+            (!remote_instance.empty() && remote_instance!=remote->publisher_instance_id)) continue;
+        const auto remote_tag=svc::derive_dht_description_tag(remote->description_sdp);
+        if (!host && remote->description_type=="offer" && !started) {
+            if (!negotiation.observe_host_offer(remote->generation,remote->connection_request_tag,remote_tag).accepted()) continue;
+            local.description_type="answer";
+            local.answered_description_tag=remote_tag;
+            local.generation=remote->generation;
+            remote_instance=remote->publisher_instance_id;
+            publishing=false;
+            if (!ice.startGathering(gathering,&error) || !ice.applyRemoteDescription(remote->description_sdp,true,&error)) {stop(RCP2P_NETWORK);break;}
+            (void)negotiation.mark_remote_offer_applied();
+            started=remote_applied=true;
+        } else if (host && started && remote->description_type=="answer" && !remote_applied) {
+            if (!negotiation.observe_controller_answer(remote->generation,remote->connection_request_tag,remote->answered_description_tag,remote_tag).accepted()) continue;
+            if (!ice.applyRemoteDescription(remote->description_sdp,false,&error)) {stop(RCP2P_NETWORK);break;}
+            (void)negotiation.mark_remote_answer_applied(remote_tag);
+            remote_applied=true;
+        }
+        if (!remote_applied || remote->generation!=local.generation ||
+            remote_tag!=(host ? negotiation.answer_description_tag() : negotiation.offer_description_tag())) continue;
+        for (const auto& line:remote->candidate_lines) {
+            auto split=line.find('\t');
+            if (split!=std::string::npos && !remote_candidates.contains(line) &&
+                ice.applyRemoteCandidate(line.substr(split+1),line.substr(0,split),&error)) remote_candidates.insert(line);
+        }
+    }
+}
+}

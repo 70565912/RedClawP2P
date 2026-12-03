@@ -1,0 +1,35 @@
+# RedClawP2P
+
+Windows x64 one-to-one SDK, implemented in C++20 and exported as a C ABI. Discovery uses encrypted records in the public Mainline DHT. Data travels on an authenticated WebRTC DataChannel. The current API supplies one application channel with reliable ordered binary messages. Each endpoint supports one authenticated connection in this milestone.
+
+## Build and install
+
+Use a VS 2022 x64 developer shell, CMake 3.24 or newer, Ninja, and vcpkg. Configure the SDK with its manifest and both included overlay ports. The overlays provide the patched ICE APIs used by the transport. Install Release into a fresh prefix.
+
+```powershell
+cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+cmake --build build/release
+cmake --install build/release --prefix out/install
+```
+
+## Build an application using only the installed SDK
+
+In a separate C project, use `find_package(RedClawP2P CONFIG REQUIRED)`, link `RedClawP2P::p2p` and include `<rcp2p/rcp2p.h>`. The Windows package includes the public header, import library, CMake config, runtime DLLs and echo source. The C compiler and the appropriate Microsoft C runtime must be available on the developer and target machines respectively.
+
+```powershell
+$prefix = (Resolve-Path out/install).Path
+cmake -S "$prefix/share/RedClawP2P/examples" -B build/echo -G Ninja "-DCMAKE_PREFIX_PATH=$prefix" -DCMAKE_BUILD_TYPE=Release
+cmake --build build/echo
+```
+
+For deployment put all DLLs from the installed `bin` beside the application. Start `echo_server SERVICE_ID` on the server and `echo_client SERVICE_ID` on the client. Set two independent random secrets privately on both machines using `RCP2P_PAIRING_SECRET` (discovery) and `RCP2P_PASSWORD` (connection authentication). The examples read them from the environment. Use a unique service ID per acceptance run. Configure an explicit UDP port with `RCP2P_ICE_PORT` when using a manual router mapping; map the same external port. Use `RCP2P_ICE_URI` to override the default STUN server with a STUN or user-supplied TURN URI. The API also supports opt-in UPnP with a fixed port. WAN reachability depends on actual NAT and firewall policy. The SDK does not provision hosted relays.
+
+## Lifecycle
+
+Initialize options and views to zero and set `struct_size`. On the server, use `rcp2p_make_verifier` to provision a verifier for `server_listen`; the client supplies its password. Both copy options before returning. `READY` means the local listener is available to poll DHT requests. `ACCEPTED` and `CONNECTED` require mutual authentication and an open application channel. Per-endpoint deadlines bound unsuccessful handshakes. An application chooses when to open another endpoint after a terminal outcome.
+
+One consuming thread waits for events. Payload and session are borrowed until event release. Retain the session when storing it, and release it afterwards. Sends may come from other threads. Sending 1–65536 bytes returns `OK` on local acceptance, `WOULD_BLOCK` when the byte limit is reached, or a typed error. Retry on `WRITABLE`. Backpressure and delivery receipts have separate meanings. Graceful application delivery requires its own acknowledgement, as in the binary echo example. A receiver may hold at most 512 messages and 4 MiB before the SDK terminates that session with a resource error. Close wakes waiters; after the final event wait returns `END`. Join application callers before releasing the last endpoint. Use `session_get_stats` to inspect the actual selected ICE route without exposing addresses.
+
+## Provenance
+
+The transport, authentication proof, encrypted DHT record handling, negotiation and patched ports were extracted from RedClawDesktop revision `73385caff3d2bb79a75e7f5a9fe5a2b966c3617b`. The SDK's protobuf descriptor names are private to the SDK; field numbers and the compressed wire envelope are preserved. Desktop and SDK releases are independently versioned. Baseline receipts are under `tests/baselines`.

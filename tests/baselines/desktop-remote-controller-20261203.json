@@ -1,0 +1,15 @@
+{
+  "classification": "existing Desktop controller connected to user-selected remote Host",
+  "source": "local status only",
+  "phase": "streaming",
+  "connected": true,
+  "ice": "connected",
+  "path": "unknown",
+  "remote_agent_authorized": true,
+  "agent_channel_open": true,
+  "received": 366,
+  "presented": 73,
+  "decode_failures": 0,
+  "gui_present_failures": 0,
+  "remote_revision_seen": true
+}

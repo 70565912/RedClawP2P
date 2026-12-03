@@ -1,0 +1,18 @@
+set(prefix "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+if(CMAKE_INSTALL_CONFIG_NAME STREQUAL "Debug")
+  set(suffix d)
+  set(dep_variant debug/)
+endif()
+set(binary "${prefix}/bin/redclaw_p2p-1${suffix}.dll")
+# Resolve the import graph of the installed DLL, including indirect dependencies.
+file(GET_RUNTIME_DEPENDENCIES LIBRARIES "${binary}"
+  DIRECTORIES "@VCPKG_INSTALLED_DIR@/@VCPKG_TARGET_TRIPLET@/${dep_variant}bin"
+  PRE_EXCLUDE_REGEXES "api-ms-.*" "ext-ms-.*"
+  POST_EXCLUDE_REGEXES "[/\\\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\\\]"
+  RESOLVED_DEPENDENCIES_VAR resolved UNRESOLVED_DEPENDENCIES_VAR missing)
+if(missing)
+  message(FATAL_ERROR "Unresolved SDK runtime dependencies: ${missing}")
+endif()
+foreach(dep IN LISTS resolved)
+  file(INSTALL DESTINATION "${prefix}/bin" TYPE FILE FILES "${dep}")
+endforeach()
