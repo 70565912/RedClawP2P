@@ -1,6 +1,6 @@
 # RedClawP2P
 
-Windows x64 one-to-one SDK, implemented in C++20 and exported as a C ABI. Discovery uses encrypted records in the public Mainline DHT. Data travels on an authenticated WebRTC DataChannel. The current API supplies one application channel with reliable ordered binary messages. Each endpoint supports one authenticated connection in this milestone.
+Windows x64 one-to-one SDK, implemented in C++20 and exported as a C ABI. Discovery uses encrypted records in the public Mainline DHT. Data travels on an authenticated WebRTC DataChannel. The server/client API supplies one application channel with reliable ordered binary messages. Each endpoint supports one authenticated connection in this milestone.
 
 ## Build and install
 
@@ -35,6 +35,26 @@ For the 0.1.1 echo programs, set `RCP2P_BIND_IPV4` to the chosen local IPv4 inte
 Initialize options and views to zero and set `struct_size`. On the server, use `rcp2p_make_verifier` to provision a verifier for `server_listen`; the client supplies its password. Both copy options before returning. `READY` means the local listener is available to poll DHT requests. `ACCEPTED` and `CONNECTED` require mutual authentication and an open application channel. Per-endpoint deadlines bound unsuccessful handshakes. An application chooses when to open another endpoint after a terminal outcome.
 
 One consuming thread waits for events. Payload and session are borrowed until event release. Retain the session when storing it, and release it afterwards. Sends may come from other threads. Sending 1–65536 bytes returns `OK` on local acceptance, `WOULD_BLOCK` when the byte limit is reached, or a typed error. Retry on `WRITABLE`. Backpressure and delivery receipts have separate meanings. Graceful application delivery requires its own acknowledgement, as in the binary echo example. A receiver may hold at most 512 messages and 4 MiB before the SDK terminates that session with a resource error. Close wakes waiters; after the final event wait returns `END`. Join application callers before releasing the last endpoint. Use `session_get_stats` to inspect the actual selected ICE route without exposing addresses.
+
+## Externally signaled peers
+
+Desktop applications with an existing signaling state machine can include
+`rcp2p/peer.h` and `rcp2p/discovery.h`. A peer owns the native connection and
+authentication state. Create it with diagnostic mode zero, configure the Host
+verifier or Controller password, subscribe to local SDP and ICE, then start
+gathering. Remote descriptions and trickle candidates are applied to that peer.
+The eight channel IDs retain their original labels and delivery policies.
+Binary callback buffers are borrowed for the duration of the callback. Binding
+a sender pins its channel generation. Retire and drain the peer before clearing
+application state on reconnect. The DHT handle owns its native listener and
+supports asynchronous record publication, fetch, progress and status visitors.
+
+Windows Desktop consumers use the configuration-matched import library and
+deploy the DLLs next to the executable. The dual-configuration development ZIP
+places Release DLLs in `bin` and Debug DLLs in `bin/Debug`. CMake consumers
+link `RedClawP2P::p2p`; all backend headers and link dependencies are private.
+`tests/installed-peer-contract.c` exercises the installed headers and library
+using a C compiler, including the mandatory credential gate.
 
 ## Provenance
 

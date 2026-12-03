@@ -43,15 +43,14 @@ struct ProbeSockets {
     std::array<SOCKET, 4> values{INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET};
     ~ProbeSockets() { for (const auto value : values) if (value != INVALID_SOCKET) closesocket(value); }
 };
-DhtListenPortSelection probe_joint_port(int port, sockaddr_in ipv4, const sockaddr_in6* ipv6) {
+DhtListenPortSelection probe_joint_port(int port, sockaddr_in ipv4, const sockaddr_in6* ipv6, bool tcp_first) {
     ProbeSockets sockets;
     const unsigned count = ipv6 ? 4 : 2;
     for (unsigned index = 0; index < count; ++index) {
         const bool v6 = index >= 2;
-        // UDP allocates port zero first: Windows TCP allocation can choose a
-        // UDP-excluded port repeatedly. Keep all probes alive until TCP and
-        // every enabled address family have also passed.
-        const bool tcp = index % 2 != 0;
+        // TCP and UDP have independent excluded ranges on Windows. Alternate
+        // which allocator chooses a port when the other protocol rejects it.
+        const bool tcp = (index % 2 != 0) != tcp_first;
         const auto sock = socket(v6 ? AF_INET6 : AF_INET, tcp ? SOCK_STREAM : SOCK_DGRAM,
             tcp ? IPPROTO_TCP : IPPROTO_UDP);
         sockets.values[index] = sock;
@@ -109,8 +108,10 @@ DhtListenPortSelection select_dht_listen_port(int requested_port, std::string_vi
     if (use_ipv6 && !listen_ipv6_address.empty()
         && inet_pton(AF_INET6, std::string(listen_ipv6_address).c_str(), &ipv6.sin6_addr) != 1)
         return {.error_detail = "DHT IPv6 listen address is invalid"};
-    return select_dht_listen_port_bounded(requested_port,
-        [&](int port) { return probe_joint_port(port, ipv4, use_ipv6 ? &ipv6 : nullptr); });
+    unsigned attempt = 0;
+    return select_dht_listen_port_bounded(requested_port, [&](int port) {
+        return probe_joint_port(port, ipv4, use_ipv6 ? &ipv6 : nullptr, port == 0 && (attempt++ % 2) != 0);
+    });
 #else
     (void)listen_address; (void)listen_ipv6_address; (void)enable_ipv6;
     if (requested_port < 0 || requested_port > 65535) return {.error_detail = "DHT listen port is invalid"};

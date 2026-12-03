@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RedClawP2P VERSION 0.1.3 LANGUAGES C CXX)
+project(RedClawP2P VERSION 0.2.1 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(LibDataChannel CONFIG REQUIRED)
@@ -12,7 +12,7 @@ find_package(zstd CONFIG REQUIRED)
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/sdk_wire.pb.cc ${CMAKE_CURRENT_BINARY_DIR}/sdk_wire.pb.h
   COMMAND protobuf::protoc --cpp_out=${CMAKE_CURRENT_BINARY_DIR} -I ${CMAKE_CURRENT_SOURCE_DIR}/src/wire ${CMAKE_CURRENT_SOURCE_DIR}/src/wire/sdk_wire.proto
   DEPENDS src/wire/sdk_wire.proto protobuf::protoc VERBATIM)
-add_library(p2p SHARED src/api/endpoint.cpp src/api/signaling.cpp src/wire/auth_wire.cpp
+add_library(p2p SHARED src/api/peer.cpp src/api/discovery.cpp src/api/endpoint.cpp src/api/signaling.cpp src/wire/auth_wire.cpp
   src/net/src/net_module.cpp src/net/src/stun_server_probe.cpp src/net/src/ice_candidate_diagnostics.cpp src/net/src/ice_udp_mapping.cpp
   src/security/src/connection_auth.cpp src/protocol/src/compressed_protobuf.cpp
   src/service/src/connection_negotiation.cpp src/service/src/dht_rendezvous.cpp src/service/src/dht_rendezvous_libtorrent.cpp
