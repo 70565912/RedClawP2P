@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <list>
 #include <mutex>
 #include <thread>
 namespace sdk {
@@ -17,6 +18,19 @@ inline constexpr size_t max_bytes = 4*1024*1024;
 inline constexpr size_t max_events = 512;
 inline constexpr size_t max_message = 64*1024;
 struct Item { uint32_t kind; std::vector<uint8_t> data; };
+class DiscoveryBackend;
+class MultiListener;
+struct Endpoint;
+struct EventWake {
+    std::mutex mutex;
+    std::condition_variable changed;
+    uint64_t generation = 0;
+    std::list<Endpoint*> ready;
+    std::list<Endpoint*> idle;
+    void monitor(Endpoint& endpoint);
+    void forget(Endpoint& endpoint);
+    void notify(Endpoint& endpoint);
+};
 struct Endpoint {
     const bool host;
     std::string service, pairing, credential, bind;
@@ -33,6 +47,16 @@ struct Endpoint {
     bool connected=false, ending=false, finished=false, terminal_delivered=false, writable_pending=false;
     int reason=RCP2P_OK;
     std::jthread worker;
+    std::shared_ptr<DiscoveryBackend> discovery;
+    std::shared_ptr<EventWake> listener_wake;
+    // Protected by EventWake::mutex; the listener owns one node per session.
+    std::list<Endpoint*>::iterator wake_position;
+    bool monitored = false;
+    bool queued = false;
+    std::optional<net::IceUdpPortMapping> mapping;
+    bool detached_transport = false;
+    void notify();
+    void finish();
     Endpoint(const rcp2p_options_t&, bool);
     ~Endpoint();
     void stop(int error) noexcept;
@@ -48,7 +72,11 @@ struct rcp2p_session {
     std::shared_ptr<sdk::Endpoint> endpoint;
     explicit rcp2p_session(std::shared_ptr<sdk::Endpoint> e) : endpoint(std::move(e)) {}
 };
-struct rcp2p_server { std::shared_ptr<sdk::Endpoint> endpoint; rcp2p_session* session=nullptr; };
+struct rcp2p_server {
+    std::shared_ptr<sdk::Endpoint> endpoint;
+    rcp2p_session* session = nullptr;
+    std::shared_ptr<sdk::MultiListener> listener;
+};
 struct rcp2p_client { std::shared_ptr<sdk::Endpoint> endpoint; rcp2p_session* session=nullptr; };
 struct rcp2p_event {
     std::shared_ptr<sdk::Endpoint> owner;
@@ -57,3 +85,12 @@ struct rcp2p_event {
     int reason=RCP2P_OK;
     ~rcp2p_event();
 };
+
+namespace sdk {
+bool valid_options(const rcp2p_options_t *options, bool host);
+int wait_session(
+    const std::shared_ptr<Endpoint>& endpoint,
+    rcp2p_session *session,
+    uint32_t timeout_ms,
+    rcp2p_event **out_event) noexcept;
+}

@@ -31,12 +31,68 @@ int parse_reserved_port(const char* reserved_port) {
 }
 #endif
 
+#if defined(REDCLAW_ENABLE_DHT_BACKENDS)
+int read_mapping(const UpnpMappingLease& lease, bool& same_address, bool& same_owner) {
+    char client[64]{};
+    char port[16]{};
+    char description[128]{};
+    char enabled[8]{};
+    char duration[32]{};
+    const int code = UPNP_GetSpecificPortMappingEntry(
+        lease.control_url.c_str(), lease.service_type.c_str(), lease.port.c_str(), "UDP",
+        nullptr, client, port, description, enabled, duration);
+    same_address = code == UPNPCOMMAND_SUCCESS && lease.address == client && lease.port == port;
+    same_owner = same_address && lease.owner == description;
+    return code;
+}
+
+int add_mapping(const UpnpMappingLease& lease, const char *duration) {
+    return UPNP_AddPortMapping(
+        lease.control_url.c_str(), lease.service_type.c_str(), lease.port.c_str(),
+        lease.port.c_str(), lease.address.c_str(), lease.owner.c_str(), "UDP", nullptr, duration);
+}
+#endif
 }  // namespace
+
+UpnpMappingLease::~UpnpMappingLease() {
+#if defined(REDCLAW_ENABLE_DHT_BACKENDS)
+    bool same_address = false;
+    bool same_owner = false;
+    if (owned && read_mapping(*this, same_address, same_owner) == UPNPCOMMAND_SUCCESS && same_owner) {
+        UPNP_DeletePortMapping(control_url.c_str(), service_type.c_str(), port.c_str(), "UDP", nullptr);
+    }
+#endif
+}
+
+bool UpnpMappingLease::refresh() const {
+#if defined(REDCLAW_ENABLE_DHT_BACKENDS)
+    bool same_address = false;
+    bool same_owner = false;
+    const auto code = read_mapping(*this, same_address, same_owner);
+    if (!owned) {
+        return same_address;
+    }
+    if (code == 714) {
+        return add_mapping(*this, permanent ? "0" : "3600") == UPNPCOMMAND_SUCCESS;
+    }
+    return same_owner && (permanent || add_mapping(*this, "3600") == UPNPCOMMAND_SUCCESS);
+#else
+    return false;
+#endif
+}
 
 UpnpPortMappingResult attempt_upnp_udp_port_mapping(
     int local_port,
     std::string_view description,
     std::string_view multicast_interface) {
+    return attempt_upnp_udp_port_mapping(local_port, description, multicast_interface, nullptr);
+}
+
+UpnpPortMappingResult attempt_upnp_udp_port_mapping(
+    int local_port,
+    std::string_view description,
+    std::string_view multicast_interface,
+    UpnpMappingLease *lease) {
     UpnpPortMappingResult result;
     result.attempted = true;
     result.internal_port = local_port;
@@ -114,7 +170,28 @@ UpnpPortMappingResult attempt_upnp_udp_port_mapping(
     const char* description_ptr = description_string.empty() ? nullptr : description_string.c_str();
     const std::string port_text = std::to_string(local_port);
     char reserved_port[6] = {};
-    int mapping_error = UPNP_AddAnyPortMapping(
+    int mapping_error;
+    if (lease) {
+        lease->control_url = urls.controlURL;
+        lease->service_type = data.first.servicetype;
+        lease->port = port_text;
+        lease->address = lan_address;
+        lease->owner = description_string;
+        bool same_address = false;
+        bool same_owner = false;
+        mapping_error = read_mapping(*lease, same_address, same_owner);
+        if (mapping_error == 714) {
+            mapping_error = add_mapping(*lease, "3600");
+            if (mapping_error == 725) {
+                lease->permanent = true;
+                mapping_error = add_mapping(*lease, "0");
+            }
+            lease->owned = mapping_error == UPNPCOMMAND_SUCCESS;
+        } else if (mapping_error == UPNPCOMMAND_SUCCESS && !same_address) {
+            mapping_error = 718;
+        }
+    } else {
+        mapping_error = UPNP_AddAnyPortMapping(
         urls.controlURL,
         data.first.servicetype,
         port_text.c_str(),
@@ -125,7 +202,8 @@ UpnpPortMappingResult attempt_upnp_udp_port_mapping(
         nullptr,
         "0",
         reserved_port);
-    if (mapping_error != UPNPCOMMAND_SUCCESS) {
+    }
+    if (!lease && mapping_error != UPNPCOMMAND_SUCCESS) {
         mapping_error = UPNP_AddPortMapping(
             urls.controlURL,
             data.first.servicetype,

@@ -7,6 +7,8 @@
 
 namespace redclaw::net {
 
+[[nodiscard]] bool valid_mapping_ipv4(std::string_view text);
+
 // A successful router mapping, not the socket's bind address/port.
 struct IceUdpPortMapping {
     std::string internal_address;

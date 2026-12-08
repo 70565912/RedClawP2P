@@ -15,13 +15,13 @@
 #endif
 
 namespace redclaw::net {
-namespace {
-bool ipv4(std::string_view text) {
+bool valid_mapping_ipv4(std::string_view text) {
     if (text.empty() || text.size() > 15 || text.find('\0') != std::string_view::npos) return false;
     in_addr address{};
     return inet_pton(AF_INET, std::string(text).c_str(), &address) == 1
         && address.s_addr != 0 && (ntohl(address.s_addr) >> 24U) < 224U;
 }
+namespace {
 bool number(std::string_view text, std::uint32_t& value) {
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
     return result.ec == std::errc{} && result.ptr == text.data() + text.size();
@@ -31,7 +31,7 @@ bool number(std::string_view text, std::uint32_t& value) {
 std::optional<std::string> mapped_udp_candidate(
     std::string_view host_candidate, const IceUdpPortMapping& mapping) {
     if (!mapping.internal_port || !mapping.external_port
-        || !ipv4(mapping.internal_address) || !ipv4(mapping.external_address)
+        || !valid_mapping_ipv4(mapping.internal_address) || !valid_mapping_ipv4(mapping.external_address)
         || host_candidate.size() > 4096
         || host_candidate.find_first_of("\r\n\0", 0, 3) != std::string_view::npos) return {};
     std::array<std::string, 8> fields;

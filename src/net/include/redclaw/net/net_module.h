@@ -47,6 +47,7 @@ struct IceGatheringConfig {
 	std::vector<std::string> ice_servers;
 	std::string bind_address;
     std::optional<IceUdpPortMapping> udp_port_mapping;
+    bool share_listener_udp_socket = false;
 	bool enable_ice_tcp = false;
     // Initial connectivity only. Zero preserves native defaults; no timer renewal on trickle.
     std::uint32_t initial_check_window_ms = 0;
@@ -227,6 +228,7 @@ public:
     // across this call. Registrations survive; startGathering may be used again.
     [[nodiscard]] bool retireAndDrain();
     [[nodiscard]] SelectedPath selectedPath() const;
+    [[nodiscard]] bool selectedUdpPorts(uint16_t& local, uint16_t& remote) const;
     // Owner-thread teardown barrier. Never wait for a callback from itself.
     bool shutdown();
     [[nodiscard]] TransportDiagnostics diagnostics() const;

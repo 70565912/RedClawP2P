@@ -1,2 +1,15 @@
 {
-  "builtin-baseline": "c27eeddba73f608f10605d80bc0144c1166f8fb7","name":"redclaw-p2p","version-semver":"0.2.1","dependencies":["openssl","boost-json","protobuf","zstd","miniupnpc",{"name":"libtorrent","default-features":false},{"name":"libdatachannel","features":["srtp"]}]}
+  "builtin-baseline": "c27eeddba73f608f10605d80bc0144c1166f8fb7",
+  "name": "redclaw-p2p",
+  "version-semver": "0.3.0",
+  "dependencies": [
+    "openssl",
+    "boost-json",
+    "protobuf",
+    "zstd",
+    "miniupnpc",
+    "libjuice",
+    { "name": "libtorrent", "default-features": false },
+    { "name": "libdatachannel", "features": ["srtp"] }
+  ]
+}

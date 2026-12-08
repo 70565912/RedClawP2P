@@ -645,6 +645,10 @@ struct LibtorrentDhtRendezvousStore::Impl {
     }
 
     void prune_fetch_cache(std::uint64_t now_unix) {
+        const auto oldest_lookup = std::chrono::steady_clock::now() - std::chrono::minutes(5);
+        std::erase_if(pending_fetches, [&](const auto& row) {
+            return row.second.started_at < oldest_lookup;
+        });
         for (auto it = fetch_cache.begin(); it != fetch_cache.end();) {
             if (it->second.record.expires_at_unix <= now_unix) {
                 it = fetch_cache.erase(it);
@@ -887,6 +891,11 @@ std::optional<DhtEncryptedRecord> LibtorrentDhtRendezvousStore::fetch(
 
     const auto pending_it = impl_->pending_fetches.find(fetch_key);
     if (pending_it == impl_->pending_fetches.end()) {
+        // A long-lived service sees fresh request-specific topics continuously.
+        // A lookup abandoned after a disconnect must not exhaust pending state.
+        if (impl_->pending_fetches.size() >= 1024) {
+            return std::nullopt;
+        }
         Impl::PendingFetchState state;
         state.topic_hex = std::string(topic_hex);
         state.lane = std::string(lane);
