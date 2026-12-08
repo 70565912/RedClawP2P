@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
-project(RedClawP2P VERSION 0.2.1 LANGUAGES C CXX)
+project(RedClawP2P VERSION 0.3.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(LibDataChannel CONFIG REQUIRED)
+find_package(LibJuice CONFIG REQUIRED)
 find_package(LibtorrentRasterbar CONFIG REQUIRED)
 find_package(miniupnpc CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
@@ -12,7 +13,8 @@ find_package(zstd CONFIG REQUIRED)
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/sdk_wire.pb.cc ${CMAKE_CURRENT_BINARY_DIR}/sdk_wire.pb.h
   COMMAND protobuf::protoc --cpp_out=${CMAKE_CURRENT_BINARY_DIR} -I ${CMAKE_CURRENT_SOURCE_DIR}/src/wire ${CMAKE_CURRENT_SOURCE_DIR}/src/wire/sdk_wire.proto
   DEPENDS src/wire/sdk_wire.proto protobuf::protoc VERBATIM)
-add_library(p2p SHARED src/api/peer.cpp src/api/discovery.cpp src/api/endpoint.cpp src/api/signaling.cpp src/wire/auth_wire.cpp
+add_library(p2p SHARED src/api/peer.cpp src/api/discovery.cpp src/api/endpoint.cpp src/api/signaling.cpp
+  src/api/multi_listener.cpp src/api/multi_admission.cpp src/api/multi_discovery.cpp src/wire/auth_wire.cpp
   src/net/src/net_module.cpp src/net/src/stun_server_probe.cpp src/net/src/ice_candidate_diagnostics.cpp src/net/src/ice_udp_mapping.cpp
   src/security/src/connection_auth.cpp src/protocol/src/compressed_protobuf.cpp
   src/service/src/connection_negotiation.cpp src/service/src/dht_rendezvous.cpp src/service/src/dht_rendezvous_libtorrent.cpp
@@ -22,13 +24,31 @@ target_compile_features(p2p PRIVATE cxx_std_20)
 target_compile_definitions(p2p PRIVATE RCP2P_BUILD REDCLAW_ENABLE_DHT_BACKENDS NOMINMAX)
 target_include_directories(p2p PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
   PRIVATE src/net/include src/service/include src/security/include src/protocol/include src/wire ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(p2p PRIVATE LibDataChannel::LibDataChannel LibtorrentRasterbar::torrent-rasterbar miniupnpc::miniupnpc
+target_link_libraries(p2p PRIVATE LibDataChannel::LibDataChannel LibJuice::LibJuice LibtorrentRasterbar::torrent-rasterbar miniupnpc::miniupnpc
   OpenSSL::Crypto Boost::json protobuf::libprotobuf $<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>)
 if(WIN32)
   target_link_libraries(p2p PRIVATE ws2_32)
 endif()
 if(MSVC)
   target_compile_options(p2p PRIVATE /utf-8 /bigobj)
+endif()
+
+option(RCP2P_BUILD_TESTS "Build the multi-client transport contract test" OFF)
+if(RCP2P_BUILD_TESTS)
+  enable_testing()
+  get_target_property(sdk_sources p2p SOURCES)
+  get_target_property(sdk_dependencies p2p LINK_LIBRARIES)
+  get_target_property(sdk_includes p2p INCLUDE_DIRECTORIES)
+  add_executable(multi_contract tests/multi_contract.cpp ${sdk_sources})
+  target_include_directories(multi_contract PRIVATE ${sdk_includes} src/api)
+  target_compile_definitions(multi_contract PRIVATE RCP2P_BUILD REDCLAW_ENABLE_DHT_BACKENDS NOMINMAX)
+  target_compile_features(multi_contract PRIVATE cxx_std_20)
+  target_link_libraries(multi_contract PRIVATE ${sdk_dependencies})
+  if(MSVC)
+    target_compile_options(multi_contract PRIVATE /utf-8 /bigobj)
+  endif()
+  add_test(NAME sdk_multi_contract COMMAND multi_contract)
+  set_tests_properties(sdk_multi_contract PROPERTIES TIMEOUT 180)
 endif()
 # Several vcpkg Debug and Release dependencies share a DLL basename on Windows.
 install(TARGETS p2p EXPORT RedClawP2PTargets

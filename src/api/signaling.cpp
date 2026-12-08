@@ -1,4 +1,5 @@
 #include "endpoint.hpp"
+#include "multi_discovery.hpp"
 #include "redclaw/service/connection_negotiation.h"
 #include "redclaw/service/upnp_port_mapping.h"
 #include <algorithm>
@@ -49,6 +50,8 @@ void Endpoint::signal() {
     gathering.data_channels={net::DataChannelKind::kControl,data_channel};
     gathering.bind_address=bind;
     gathering.ice_servers=ice_servers;
+    gathering.share_listener_udp_socket = host && listener_wake;
+    gathering.udp_port_mapping = mapping;
     // Peer descriptions and candidates can arrive many seconds apart over the public DHT.
     gathering.initial_check_window_ms=120000;
     if (port) gathering.port_range_begin=gathering.port_range_end=port;
@@ -57,26 +60,25 @@ void Endpoint::signal() {
         if (m.mapped) gathering.udp_port_mapping=net::IceUdpPortMapping{
             m.internal_ip,port,m.external_ip,static_cast<uint16_t>(m.external_port)};
     }
-    svc::LibtorrentDhtRendezvousStoreOptions settings;
-    settings.listen_address=bind;
-    std::unique_ptr<svc::LibtorrentDhtRendezvousStore> backend;
     try {
-        backend=std::make_unique<svc::LibtorrentDhtRendezvousStore>(settings);
+        if (!discovery) {
+            discovery = std::make_shared<DiscoveryBackend>(bind);
+        }
     } catch (const std::runtime_error&) {
         stop(RCP2P_DHT_STARTUP);
         return;
     }
     for (;;) {
-        backend->advance();
-        const auto status=backend->diagnostics_snapshot();
+        discovery->advance();
+        const auto status = discovery->status();
         if (status.listen_ready) break;
         if (status.listen_startup_failed) { stop(RCP2P_DHT_STARTUP); return; }
         std::unique_lock lock(mutex);
         if (cv.wait_for(lock,50ms,[&]{return ending;})) return;
     }
     progress.fetch_or(RCP2P_UDP_READY);
-    auto* native_store=backend.get(); // Owned by store for the rest of this worker.
-    svc::IndirectDhtRendezvousStore store(std::move(backend),nullptr);
+    auto lane = discovery->make_lane();
+    auto& store = *lane;
     svc::DhtRendezvousClient signals(store);
     svc::DhtRendezvousConfig config{service,pairing};
     svc::ConnectionNegotiationCoordinator negotiation(host ? svc::ConnectionNegotiationRole::kHost : svc::ConnectionNegotiationRole::kController);
@@ -88,7 +90,7 @@ void Endpoint::signal() {
     uint64_t revision=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
     uint64_t seen=0;
-    Clock::time_point deadline=host ? Clock::time_point::max() : Clock::now()+timeout;
+    Clock::time_point deadline = host && !listener_wake ? Clock::time_point::max() : Clock::now() + timeout;
     auto next_fetch=Clock::now(), next_put=next_fetch;
     auto next_refresh=Clock::time_point::max(), next_stats=next_fetch;
     bool publishing=false, started=false, remote_applied=false;
@@ -120,8 +122,10 @@ void Endpoint::signal() {
         progress.fetch_or(RCP2P_ICE_STARTED);
         started=true;
         std::lock_guard lock(mutex);
-        events.push_back({RCP2P_READY,{}});
-        cv.notify_all();
+        if (!listener_wake) {
+            events.push_back({RCP2P_READY, {}});
+            notify();
+        }
     }
     for (;;) {
         bool ready;
@@ -138,13 +142,16 @@ void Endpoint::signal() {
         }
         if (ready && !publishing) {
             std::unique_lock lock(mutex);
+            if (listener_wake) {
+                detached_transport = !ending;
+                break;
+            }
             cv.wait(lock,[&]{return ending;});
             break;
         }
         store.advance();
         if (now>=next_stats) {
-            native_store->pump_alerts(0ms);
-            auto stats=native_store->diagnostics_snapshot();
+            auto stats = discovery->status();
             if (stats.dht_nodes>0) progress.fetch_or(RCP2P_DHT_ROUTED);
             if (stats.mutable_get_response_count>0) progress.fetch_or(RCP2P_DHT_LOOKUP_RESPONSE);
             next_stats=now+5s;
@@ -247,7 +254,9 @@ void Endpoint::signal() {
             (void)negotiation.mark_remote_answer_applied(remote_tag);
             remote_applied=true;
             remote_instance=remote->publisher_instance_id;
-            deadline=now+timeout;
+            if (!listener_wake) {
+                deadline = now + timeout;
+            }
         }
         if (!remote_applied || remote->connection_request_tag!=local.connection_request_tag || remote->generation!=local.generation ||
             remote_tag!=(host ? negotiation.answer_description_tag() : negotiation.offer_description_tag())) continue;

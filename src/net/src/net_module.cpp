@@ -754,7 +754,7 @@ public:
         if (!retire_and_drain()) {
             assign_error("gathering retirement requires owner thread", error); return false;
         }
-        if (config.port_range_begin != 0
+        if (!config.share_listener_udp_socket && config.port_range_begin != 0
             && config.port_range_begin == config.port_range_end
             && !reserve_fixed_udp_port(config.port_range_begin, config.bind_address, error)) {
             return false;
@@ -775,6 +775,7 @@ public:
         rtc::Configuration native;
         native.disableAutoNegotiation = true;
         native.enableIceTcp = config.enable_ice_tcp;
+        native.enableIceUdpMux = config.share_listener_udp_socket;
         native.initialIceCheckWindowMs = config.initial_check_window_ms;
         native.portRangeBegin = config.port_range_begin;
         native.portRangeEnd = config.port_range_end;
@@ -993,6 +994,19 @@ public:
         if (local.type() == rtc::Candidate::Type::Unknown || remote.type() == rtc::Candidate::Type::Unknown)
             return SelectedPath::kUnknown;
         return SelectedPath::kDirect;
+    }
+    bool selected_udp_ports(uint16_t& local_port, uint16_t& remote_port) const {
+        const auto snapshot = peer_snapshot();
+        rtc::Candidate local;
+        rtc::Candidate remote;
+        if (!snapshot.peer || !snapshot.peer->getSelectedCandidatePair(&local, &remote) ||
+            !peer_is_current(snapshot) || local.transportType() != rtc::Candidate::TransportType::Udp ||
+            remote.transportType() != rtc::Candidate::TransportType::Udp || !local.port() || !remote.port()) {
+            return false;
+        }
+        local_port = *local.port();
+        remote_port = *remote.port();
+        return true;
     }
     bool get_data_channel_transport_stats(DataChannelKind kind, DataChannelTransportStats* stats, std::string* error) const {
         if (!stats) { assign_error("stats pointer must be non-null", error); return false; }
@@ -1294,6 +1308,9 @@ IceConnectionState IceConnectivityWrapper::connection_state() const {
 }
 
 SelectedPath IceConnectivityWrapper::selectedPath() const { return impl_->selected_path(); }
+bool IceConnectivityWrapper::selectedUdpPorts(uint16_t& local, uint16_t& remote) const {
+    return impl_->selected_udp_ports(local, remote);
+}
 void IceConnectivityWrapper::close() {
     impl_->close();
 }

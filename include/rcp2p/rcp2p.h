@@ -4,7 +4,8 @@
 /**
  * @file rcp2p.h
  * Authenticated, message-oriented endpoints for Windows x64 (ABI 1).
- * One endpoint owns one connection. Use a fresh endpoint for the next peer.
+ * A multi-server listens on one UDP port and owns independent sessions.
+ * A client or legacy one-to-one server represents one connection.
  * A C caller includes this header and links RedClawP2P::p2p. Foreign-language
  * bindings use the C calling convention and native alignment shown below.
  *
@@ -121,6 +122,51 @@ typedef struct rcp2p_options {
     uint32_t connect_timeout_ms;
 } rcp2p_options_t;
 
+/* Generate once. Persist the 32-byte private seed on the server and give
+ * clients the public key through the trusted pairing channel. */
+RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_generate_service_identity(
+    uint8_t private_seed[32],
+    uint8_t public_key[32]);
+
+typedef struct rcp2p_multi_server_options {
+    uint32_t struct_size;
+    rcp2p_options_t endpoint;
+    const uint8_t *private_seed; /* 32 bytes, copied by listen_multi */
+    uint32_t max_sessions; /* 0 = no configured online-session limit */
+    /* Optional manual mapping. Set endpoint.bind_ipv4 to the LAN interface.
+     * A zero public port uses ice_udp_port. Use this pair when the router
+     * forwards a different public port or STUN cannot discover the mapping. */
+    const char *mapped_public_ipv4;
+    uint16_t mapped_public_port;
+} rcp2p_multi_server_options_t;
+
+typedef struct rcp2p_multi_client_options {
+    uint32_t struct_size;
+    rcp2p_options_t endpoint;
+    const uint8_t *public_key; /* 32 bytes, copied by connect_multi */
+} rcp2p_multi_client_options_t;
+
+/* One multi-listener per process on the current libjuice backend.
+ * Initialize both struct_size fields. Supply a fixed endpoint.ice_udp_port
+ * and the service verifier. READY means the shared UDP socket and DHT
+ * listener are ready locally. One thread consumes events for all sessions.
+ * ACCEPTED, MESSAGE, WRITABLE and CLOSED identify their session. Reply on
+ * that session; retain it to use after event release. A client disconnect
+ * leaves the listener open. After server_close, drain events until END,
+ * join application callers and release the server. Server-side TURN is
+ * unsupported in this mode. Startup failure produces CONNECT_FAILED. */
+RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_server_listen_multi(
+    const rcp2p_multi_server_options_t *options,
+    rcp2p_server_t **out_server);
+
+/* Initialize both struct_size fields. Supply the trusted server public key,
+ * service ID, discovery secret and login password. Wait for CONNECTED
+ * before sending. CONNECT_FAILED reports LIMIT for a verified capacity
+ * refusal and TIMEOUT for an expired handshake. Reconnect with a new client. */
+RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_client_connect_multi(
+    const rcp2p_multi_client_options_t *options,
+    rcp2p_client_t **out_client);
+
 typedef struct rcp2p_event_view {
     uint32_t struct_size;
     uint32_t kind;
@@ -165,7 +211,8 @@ RCP2P_API uint32_t RCP2P_CALL rcp2p_client_progress(const rcp2p_client_t *client
 
 /*
  * OK transfers one event to the caller. TIMEOUT means no event in this
- * interval (0 polls). After CLOSED or CONNECT_FAILED, another wait returns END.
+ * interval (0 polls). A client or one-to-one server returns END after its
+ * terminal event. A multi-server keeps delivering events for other sessions.
  * Read view.reason on terminal events. Release MESSAGE events promptly: the
  * receive budget includes messages still held by callers. The session and
  * data in a view remain borrowed until event_release. Copy data if needed
@@ -208,6 +255,15 @@ RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_session_get_stats(
     rcp2p_session_t *session,
     uint32_t channel_id,
     rcp2p_transport_stats_t *out_stats);
+
+/* Return the current selected UDP candidate ports as observed by this peer.
+ * Both outputs are in host byte order. Inspect selected_path separately to
+ * distinguish a direct endpoint from a relay. END means there is no
+ * connected UDP pair; the outputs are zero on failure. */
+RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_session_get_udp_ports(
+    rcp2p_session_t *session,
+    uint16_t *local_port,
+    uint16_t *remote_port);
 
 /*
  * Each retained reference requires one session_release. Closing ends the

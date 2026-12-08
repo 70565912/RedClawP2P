@@ -2,9 +2,22 @@
 
 面向自建主机的 Windows x64 点对点通信 SDK。主机可以位于 NAT 后，客户端通过服务 ID 发现主机；两端通过加密的 Mainline DHT 记录交换信令，通过经过认证的 WebRTC DataChannel 收发二进制消息。库内部使用 C++20，对外提供纯 C ABI，可供 C、C++ 及支持 C FFI 的语言调用。RedClawDesktop 的 Host 和 Controller 使用同一 SDK 安装包。
 
-**0.2.1 的连接模型为一对一。** 一个服务端端点接待一个经过认证的客户端。应用可在会话结束后重新监听。跨网优先使用 ICE 直连，可选固定 UDP 端口、路由器端口映射、UPnP 或自备 TURN。实际可达性取决于两端 NAT 和防火墙。
+**从 0.3.0 起，一个服务端可以通过一个固定 UDP 端口同时接待多个客户端。** 服务端每次认证成功获得独立的会话句柄，应用用它回复对应客户端。部署者通过 `max_sessions` 设置上限，零表示按主机资源接纳。旧的一对一入口及其 ABI 1 继续供现有程序使用。
 
-## 使用安装包运行第一个回显
+## 用安装包运行多客户端服务
+
+将 0.3.0 Windows x64 开发包解压到一个目录。在 VS 2022 x64 开发者终端中，用该目录作为 `CMAKE_PREFIX_PATH`，编译包内 `share/RedClawP2P/examples` 的纯 C 示例，并将对应配置的 DLL 放到可执行文件旁。构建命令见下节。为服务端选择可由路由器转发的固定 UDP 端口，以下示例使用 45000。
+
+1. 在服务端的私有目录运行 `service_identity host.key host.pub`，将 `host.key` 保存在服务端。重启时沿用它。通过可信配对通道把 `host.pub` 给各客户端。两端另行设置相同的 `RCP2P_PAIRING_SECRET` 和 `RCP2P_PASSWORD`，两项使用不同的值。
+2. 手工将公网 UDP 45000 转发到主机 UDP 45000，或在服务端设置 `RCP2P_UPNP=1` 由 SDK 管理映射。手工映射公网端口与内网端口不同或 STUN 无法发现映射时，设置 `RCP2P_BIND_IPV4`、`RCP2P_MAPPED_PUBLIC_IPV4` 和 `RCP2P_MAPPED_PUBLIC_PORT`。DHT 通过普通出站 UDP 查询。
+3. 运行 `multi_echo_server my-service host.key 45000`。两个客户端分别运行 `multi_echo_client my-service host.pub client-A` 和 `multi_echo_client my-service host.pub client-B`。要保持连接用于并发验证，在客户端设置 `RCP2P_ECHO_INTERACTIVE=1`，收到回显后输入 `next` 再发一次，输入 `quit` 退出。服务端持续接待其他客户端，通过 Ctrl+C 结束监听。
+4. 验收时核对各客户端的 `binary_echo=passed`、`selected_path` 和 `server_candidate_port`。两个异网客户端的直连记录应指向同一个服务端公网端口。
+
+一个进程可运行一个多客户端监听器。当前服务端使用 libjuice 的 UDP 复用模式，支持手工映射和 UPnP 直连。该后端的服务端侧 TURN 配置会返回 `RCP2P_INVALID`。已配置在线人数上限时，已接纳和正在握手的会话共同占用名额，额满回执对应 `RCP2P_LIMIT`。并行握手、短期发现记录和每个客户端的收发队列各有资源预算。客户端在发现截止时间内未收到有效回执会得到 `RCP2P_TIMEOUT`。
+
+在自己的应用中，用 `rcp2p_server_listen_multi` 创建监听器。用一个线程调用 `rcp2p_server_wait_event`，在 `RCP2P_MESSAGE` 上向 `view.session` 发送回复，在 `RCP2P_CLOSED` 上释放应用保留的该会话引用。客户端使用 `rcp2p_client_connect_multi`，其余事件读取、发送和关闭操作与原来相同。[公开 C 接口](include/rcp2p/rcp2p.h) · [纯 C 回显示例](examples/multi_echo.c)
+
+## 使用 0.2.1 安装包运行一对一回显
 
 1. 下载 [Windows x64 开发包（Debug 和 Release）](https://github.com/70565912/RedClawP2P/releases/download/v0.2.1/RedClawP2P-0.2.1-win-x64-devel.zip)，解压到本机目录。SHA-256 为 `7242348f6d959e18baffd33227bc75606e3d11152c43c58e7cce1a242e53a324`。
 2. 在 VS 2022 x64 开发者 PowerShell 中，将下方的 `out/install` 换为解压目录，编译安装包自带的纯 C 服务端和客户端。
@@ -21,7 +34,7 @@ Copy-Item "$prefix/bin/*.dll" build/echo
 ### 集成到自己的项目
 
 ```cmake
-find_package(RedClawP2P 0.2.1 EXACT CONFIG REQUIRED)
+find_package(RedClawP2P 0.3.0 CONFIG REQUIRED)
 target_link_libraries(my_service PRIVATE RedClawP2P::p2p)
 ```
 
@@ -35,7 +48,7 @@ target_link_libraries(my_service PRIVATE RedClawP2P::p2p)
 
 SDK 采用 [Apache License 2.0](LICENSE)。第三方库的许可说明随开发包分发。[第三方组件](THIRD_PARTY_NOTICES.md)
 
-Windows x64 one-to-one SDK, implemented in C++20 and exported as a C ABI. Discovery uses encrypted records in the public Mainline DHT. Data travels on an authenticated WebRTC DataChannel. The server/client API supplies one application channel with reliable ordered binary messages. Each endpoint supports one authenticated connection in this milestone.
+Windows x64 SDK with a C ABI and a C++20 implementation. A multi-client listener shares one UDP port across authenticated WebRTC sessions. Versioned, signed service announcements and per-request signaling use the public Mainline DHT. The original one-to-one entry points remain available.
 
 ## Build and install
 
