@@ -54,6 +54,7 @@ struct IceGatheringConfig {
 	std::uint16_t port_range_begin = 1024;
 	std::uint16_t port_range_end = 65535;
 	bool initiate_offer = true;
+    bool video_track = false;
 	std::vector<DataChannelKind> data_channels = {
 		DataChannelKind::kMedia,
 		DataChannelKind::kControl,
@@ -177,6 +178,7 @@ public:
 		std::uint16_t port,
 		const std::string& bind_address = {},
 		std::string* error_detail = nullptr);
+    bool videoTrackActive() const;
 	bool startGathering(const IceGatheringConfig& config, std::string* error_detail = nullptr);
 	bool applyRemoteCandidate(const std::string& candidate_sdp, const std::string& mid, std::string* error_detail = nullptr);
     [[nodiscard]] RemoteCandidateApplyOutcome tryApplyRemoteCandidate(

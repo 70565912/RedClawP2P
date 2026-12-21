@@ -6,6 +6,7 @@ using rcp2p_internal::guarded;
 struct rcp2p_peer {
     IceConnectivityWrapper native;
     bool diagnostic = false, authenticated_config = false;
+    bool video_track = false;
 };
 struct rcp2p_sender { std::function<bool(std::span<const uint8_t>)> send; };
 namespace {
@@ -19,6 +20,14 @@ rcp2p_peer *rcp2p_peer_create(int32_t diagnostic_mode) {
     } catch (...) { return nullptr; }
 }
 void rcp2p_peer_destroy(rcp2p_peer *p) { delete p; }
+void rcp2p_peer_enable_video_v1(rcp2p_peer *peer, int32_t enabled) {
+    if (peer) {
+        peer->video_track = enabled == 1;
+    }
+}
+int32_t rcp2p_peer_video_active_v1(rcp2p_peer *peer) {
+    return peer && peer->native.videoTrackActive();
+}
 int32_t rcp2p_peer_auth(rcp2p_peer *p, int32_t host, const char *secret) {
     if (!p || !secret) return 0;
     try {
@@ -49,6 +58,7 @@ int32_t rcp2p_peer_start(rcp2p_peer *p, const rcp2p_peer_config *c, rcp2p_error 
         if (c->internal_address && c->external_address)
             cfg.udp_port_mapping = IceUdpPortMapping{c->internal_address, c->internal_port, c->external_address, c->external_port};
         cfg.initiate_offer = c->offer != 0;
+        cfg.video_track = p->video_track;
         cfg.enable_ice_tcp = c->enable_tcp != 0;
         cfg.initial_check_window_ms = c->initial_check_ms;
         cfg.port_range_begin = c->port_begin;

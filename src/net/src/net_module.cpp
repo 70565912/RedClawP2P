@@ -428,6 +428,9 @@ class IceConnectivityWrapper::Impl : public std::enable_shared_from_this<Impl> {
     bool shutting_down_ = false;
     inline static thread_local Impl* callback_owner_ = nullptr;
     std::shared_ptr<rtc::PeerConnection> peer_connection_;
+    std::shared_ptr<rtc::Track> video_track_;
+    bool video_requested_ = false;
+    bool video_negotiated_ = false;
     std::uint64_t peer_generation_ = 0;
     std::array<ChannelState, kDataChannelKindCount> data_channels_;
     bool initiates_offer_ = false;
@@ -732,6 +735,9 @@ class IceConnectivityWrapper::Impl : public std::enable_shared_from_this<Impl> {
                 s.send_authentication(lock, messages);
                 return;
             }
+            if (s.video_negotiated_ && *kind == DataChannelKind::kMedia) {
+                return;
+            }
             auto text_cb = s.data_channel_message_callback_;
             auto binary_cb = s.data_channel_binary_message_callback_;
             lock.unlock();
@@ -744,6 +750,45 @@ class IceConnectivityWrapper::Impl : public std::enable_shared_from_this<Impl> {
     }
 
 public:
+    bool video_track_active() const {
+        std::lock_guard lock(mutex_);
+        return video_negotiated_ && application_ready_locked();
+    }
+
+    void bind_video(std::shared_ptr<rtc::Track> track, std::uint64_t generation) {
+        if (!track || track->mid() != "v") {
+            return;
+        }
+        {
+            std::lock_guard lock(mutex_);
+            if (!current_locked(generation, {}, 0) || !video_requested_ || video_track_) {
+                return;
+            }
+            video_track_ = track;
+            if (initiates_offer_) {
+                return;
+            }
+        }
+        track->onMessage(guarded(generation, {}, 0,
+            [](Impl& self, auto& lock, rtc::message_variant message) {
+                const auto* data = std::get_if<rtc::binary>(&message);
+                if (!data || data->size() < 12 || data->size() > 1200
+                    || !self.video_negotiated_ || !self.application_ready_locked()) {
+                    return;
+                }
+                const auto* bytes = reinterpret_cast<const std::uint8_t*>(data->data());
+                const auto pt = bytes[1] & 0x7f;
+                if ((pt != 96 && pt != 98) || (bytes[0] >> 6) != 2) {
+                    return;
+                }
+                auto callback = self.data_channel_binary_message_callback_;
+                lock.unlock();
+                if (callback) {
+                    callback(DataChannelKind::kMedia, {bytes, data->size()});
+                }
+            }));
+    }
+
     bool start_gathering(const IceGatheringConfig& config, std::string* error) {
         if (config.initial_check_window_ms > 120000) {
             assign_error("initial ICE check window exceeds 120000 ms", error); return false;
@@ -765,6 +810,7 @@ public:
             if (shutting_down_) { assign_error("wrapper shut down", error); return false; }
             generation = ++peer_generation_;
             initiates_offer_ = config.initiate_offer;
+            video_requested_ = config.video_track;
             diagnostics_.first_failure.reset();
             diagnostics_.ice_check_generation = generation;
             diagnostics_.ice_check_totals.fill(0);
@@ -847,12 +893,50 @@ public:
                 }
             }));
             peer->onLocalDescription(guarded(generation, {}, 0, [mapping = config.udp_port_mapping](Impl& s, auto& lock, rtc::Description description) {
-                const auto sdp = mapping ? with_mapped_udp_candidates(std::string(description), *mapping) : std::string(description);
+                auto sdp = mapping ? with_mapped_udp_candidates(std::string(description), *mapping) : std::string(description);
+                if (s.video_requested_ && (s.initiates_offer_ || s.video_negotiated_)) {
+                    // One video source, no audio sync group and no MediaStream.
+                    // Keep the first server-reflexive candidate in the initial
+                    // encrypted DHT record without changing its wire budget.
+                    for (const auto* attribute : {"\na=group:LS ", "\na=msid-semantic:"}) {
+                        const auto pos = sdp.find(attribute);
+                        if (pos != std::string::npos) {
+                            const auto end = sdp.find('\n', pos + 1);
+                            if (end != std::string::npos) {
+                                sdp.erase(pos + 1, end - pos);
+                            }
+                        }
+                    }
+                    const auto first_media = sdp.find("\nm=");
+                    if (first_media != std::string::npos) {
+                        sdp.insert(first_media + 1, s.initiates_offer_
+                            ? "a=x-rcv:1s\r\n" : "a=x-rcv:1r\r\n");
+                    }
+                }
                 s.local_fingerprint_ = fingerprint(sdp);
                 s.candidate_observations_locked(s.candidate_diagnostics_.set_description(true, sdp));
                 auto cb = s.description_callback_;
                 lock.unlock(); if (cb) cb(sdp, description.type() == rtc::Description::Type::Offer);
             }));
+            if (config.video_track) {
+                if (config.initiate_offer) {
+                    rtc::Description::Video video("v", rtc::Description::Direction::SendOnly);
+                    video.addH264Codec(96, "packetization-mode=1");
+                    video.addH265Codec(98);
+                    // Recovery/feedback stays on the authenticated control
+                    // channel. Do not advertise unused RTCP feedback modes.
+                    video.rtpMap(96)->rtcpFbs.clear();
+                    video.rtpMap(98)->rtcpFbs.clear();
+                    video.addSSRC(0x52435631, "v");
+                    bind_video(peer->addTrack(video), generation);
+                } else {
+                    peer->onTrack(guarded(generation, {}, 0,
+                        [generation](Impl& self, auto& lock, std::shared_ptr<rtc::Track> track) {
+                            lock.unlock();
+                            self.bind_video(std::move(track), generation);
+                        }));
+                }
+            }
             peer->onDataChannel(guarded(generation, {}, 0, [generation](Impl& s, auto& lock, std::shared_ptr<rtc::DataChannel> channel) {
                 lock.unlock(); s.bind_data_channel(std::move(channel), generation);
             }));
@@ -951,6 +1035,13 @@ public:
                 std::lock_guard lock(mutex_);
                 if (current_locked(s.generation, {}, 0)) {
                     remote_description_ready_ = true;
+                    // A distinct answer token prevents an older endpoint
+                    // reflecting the offer from selecting a new wire format.
+                    video_negotiated_ = video_requested_
+                        && sdp.find(offer ? "\na=x-rcv:1s\r\n" : "\na=x-rcv:1r\r\n") != std::string::npos
+                        && sdp.find("\na=mid:v\r\n") != std::string::npos
+                        && sdp.find("a=rtpmap:96 H264/90000") != std::string::npos
+                        && sdp.find("a=rtpmap:98 H265/90000") != std::string::npos;
                     candidate_observations_locked(candidate_diagnostics_.set_description(false, sdp));
                 }
             }
@@ -980,6 +1071,29 @@ public:
     }
     bool send_data_channel_binary_message(DataChannelKind kind, std::span<const std::uint8_t> bytes,
                                           std::string* error, DataChannelSendOutcome* outcome) {
+        if (kind == DataChannelKind::kMedia) {
+            std::shared_ptr<rtc::Track> track;
+            {
+                std::lock_guard lock(mutex_);
+                if (video_negotiated_) {
+                    if (!application_ready_locked() || !initiates_offer_ || !video_track_) {
+                        return false;
+                    }
+                    track = video_track_;
+                }
+            }
+            if (track) {
+                if (bytes.size() < 12 || bytes.size() > 1200 || (bytes[0] >> 6) != 2
+                    || !track->isOpen()) {
+                    assign_error("video_track_unavailable", error);
+                    return false;
+                }
+                if (outcome) {
+                    *outcome = {};
+                }
+                return track->send(reinterpret_cast<const rtc::byte*>(bytes.data()), bytes.size());
+            }
+        }
         return send(kind, [&](rtc::DataChannel& channel) {
             return channel.send(reinterpret_cast<const rtc::byte*>(bytes.data()), bytes.size());
         }, error, outcome);
@@ -1103,6 +1217,9 @@ public:
             if (authentication_) authentication_->reset();
             local_fingerprint_.clear(); remote_fingerprint_.clear();
             peer = std::move(peer_connection_);
+            video_track_.reset();
+            video_negotiated_ = false;
+            video_requested_ = false;
             for (std::size_t i = 0; i < data_channels_.size(); ++i) {
                 auto& state = data_channels_[i];
                 channels[i] = std::move(state.channel);
@@ -1183,6 +1300,10 @@ bool IceConnectivityWrapper::shutdown() { return impl_->shutdown(); }
 bool IceConnectivityWrapper::retireAndDrain() { return impl_->retire_and_drain(); }
 
 TransportDiagnostics IceConnectivityWrapper::diagnostics() const { return impl_->diagnostics(); }
+
+bool IceConnectivityWrapper::videoTrackActive() const {
+    return impl_->video_track_active();
+}
 
 bool IceConnectivityWrapper::startGathering(const IceGatheringConfig& config, std::string* error_detail) {
     return impl_->start_gathering(config, error_detail);

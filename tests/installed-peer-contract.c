@@ -15,6 +15,10 @@ int main(void) {
     rcp2p_error error = {{0}};
     rcp2p_peer *peer = rcp2p_peer_create(0);
     if (!peer) return 1;
+    if (rcp2p_abi_version() != 1 || RCP2P_VIDEO_TRACK_V1 != 1) return 6;
+    if (rcp2p_peer_video_active_v1(peer)) return 7;
+    rcp2p_peer_enable_video_v1(peer, 1);
+    if (rcp2p_peer_video_active_v1(peer)) return 8;
     config.struct_size = sizeof(config);
     if (rcp2p_peer_start(peer, &config, &error) ||
         strcmp(error.detail, "connection_credentials_unavailable") != 0) return 2;
@@ -22,6 +26,6 @@ int main(void) {
     if (!rcp2p_peer_subscribe(peer, RCP2P_PEER_BINARY, NULL, NULL, NULL) || disposed != 1) return 4;
     if (!rcp2p_peer_retire(peer) || !rcp2p_peer_shutdown(peer)) return 5;
     rcp2p_peer_destroy(peer);
-    puts("installed C ABI: authentication gate, subscription release and peer drain passed");
+    puts("C ABI 1: video opt-in, authentication gate, subscription release and peer drain passed");
     return 0;
 }

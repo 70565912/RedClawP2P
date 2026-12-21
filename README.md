@@ -2,11 +2,13 @@
 
 面向自建主机的 Windows x64 点对点通信 SDK。主机可以位于 NAT 后，客户端通过服务 ID 发现主机；两端通过加密的 Mainline DHT 记录交换信令，通过经过认证的 WebRTC DataChannel 收发二进制消息。库内部使用 C++20，对外提供纯 C ABI，可供 C、C++ 及支持 C FFI 的语言调用。RedClawDesktop 的 Host 和 Controller 使用同一 SDK 安装包。
 
+**[0.3.1 Windows x64 开发包](https://github.com/70565912/RedClawP2P/releases/tag/v0.3.1)** 提供 Debug、Release 和 C ABI 1。外部信令 Peer 新增 H.264 和 HEVC 原生 SRTP 视频轨道，见 [Peer API](include/rcp2p/peer.h)。控制通道保持可靠传输。
+
 **从 0.3.0 起，一个服务端可以通过一个固定 UDP 端口同时接待多个客户端。** 服务端每次认证成功获得独立的会话句柄，应用用它回复对应客户端。部署者通过 `max_sessions` 设置上限，零表示按主机资源接纳。旧的一对一入口及其 ABI 1 继续供现有程序使用。
 
 ## 用安装包运行多客户端服务
 
-将 0.3.0 Windows x64 开发包解压到一个目录。在 VS 2022 x64 开发者终端中，用该目录作为 `CMAKE_PREFIX_PATH`，编译包内 `share/RedClawP2P/examples` 的纯 C 示例，并将对应配置的 DLL 放到可执行文件旁。构建命令见下节。为服务端选择可由路由器转发的固定 UDP 端口，以下示例使用 45000。
+将 0.3.1 Windows x64 开发包解压到一个目录。在 VS 2022 x64 开发者终端中，用该目录作为 `CMAKE_PREFIX_PATH`，编译包内 `share/RedClawP2P/examples` 的纯 C 示例，并将对应配置的 DLL 放到可执行文件旁。构建命令见下节。为服务端选择可由路由器转发的固定 UDP 端口，以下示例使用 45000。
 
 1. 在服务端的私有目录运行 `service_identity host.key host.pub`，将 `host.key` 保存在服务端。重启时沿用它。通过可信配对通道把 `host.pub` 给各客户端。两端另行设置相同的 `RCP2P_PAIRING_SECRET` 和 `RCP2P_PASSWORD`，两项使用不同的值。
 2. 手工将公网 UDP 45000 转发到主机 UDP 45000，或在服务端设置 `RCP2P_UPNP=1` 由 SDK 管理映射。手工映射公网端口与内网端口不同或 STUN 无法发现映射时，设置 `RCP2P_BIND_IPV4`、`RCP2P_MAPPED_PUBLIC_IPV4` 和 `RCP2P_MAPPED_PUBLIC_PORT`。DHT 通过普通出站 UDP 查询。
@@ -34,7 +36,7 @@ Copy-Item "$prefix/bin/*.dll" build/echo
 ### 集成到自己的项目
 
 ```cmake
-find_package(RedClawP2P 0.3.0 CONFIG REQUIRED)
+find_package(RedClawP2P 0.3.1 CONFIG REQUIRED)
 target_link_libraries(my_service PRIVATE RedClawP2P::p2p)
 ```
 
@@ -87,6 +89,13 @@ Initialize options and views to zero and set `struct_size`. On the server, use `
 One consuming thread waits for events. Payload and session are borrowed until event release. Retain the session when storing it, and release it afterwards. Sends may come from other threads. Sending 1–65536 bytes returns `OK` on local acceptance, `WOULD_BLOCK` when the byte limit is reached, or a typed error. Retry on `WRITABLE`. Backpressure and delivery receipts have separate meanings. Graceful application delivery requires its own acknowledgement, as in the binary echo example. A receiver may hold at most 512 messages and 4 MiB before the SDK terminates that session with a resource error. Close wakes waiters; after the final event wait returns `END`. Join application callers before releasing the last endpoint. Use `session_get_stats` to inspect the actual selected ICE route without exposing addresses.
 
 ## Externally signaled peers
+
+Version 0.3.1 adds `RCP2P_VIDEO_TRACK_V1` without changing existing C structs.
+Both roles call `rcp2p_peer_enable_video_v1(peer, 1)` before starting the peer.
+After authentication, check `rcp2p_peer_video_active_v1`. When active, the
+offerer sends individual H.264 or HEVC RTP packets on MEDIA and the SDK
+protects them with SRTP. Peers that omit the option keep DataChannel media.
+The reliable CONTROL channel remains available in either case.
 
 Desktop applications with an existing signaling state machine can include
 `rcp2p/peer.h` and `rcp2p/discovery.h`. A peer owns the native connection and

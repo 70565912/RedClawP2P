@@ -153,6 +153,18 @@ RCP2P_API rcp2p_peer *rcp2p_peer_create(int32_t diagnostic_mode);
 
 RCP2P_API void rcp2p_peer_destroy(rcp2p_peer *peer);
 
+#define RCP2P_VIDEO_TRACK_V1 1
+/* Before peer_start on both roles, pass 1 to offer or accept a native video
+ * track for MEDIA. Disabled by default. CONTROL stays on its data channel.
+ * When active the offerer sends one RTP packet per binary send (12..1200
+ * bytes, H.264 PT 96 or HEVC PT 98). The receiving transport thread lends
+ * the decrypted packet to the MEDIA binary callback until it returns. */
+RCP2P_API void rcp2p_peer_enable_video_v1(rcp2p_peer *peer, int32_t enabled);
+
+/* Query after authentication and before choosing the media packet format.
+ * Returns 1 for negotiated RTP, 0 while pending or on a legacy session. */
+RCP2P_API int32_t rcp2p_peer_video_active_v1(rcp2p_peer *peer);
+
 /*
  * host != 0 uses a server verifier; zero uses the client password.
  * auth_state returns 0 pending, 1 verifying, 2 accepted or 3 rejected.
