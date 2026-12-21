@@ -72,5 +72,6 @@ write_basic_package_version_file(RedClawP2PConfigVersion.cmake COMPATIBILITY Sam
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/RedClawP2PConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/RedClawP2PConfigVersion.cmake DESTINATION ${pkgdir})
 if(WIN32)
   configure_file(cmake/install-runtime.cmake.in install-runtime.cmake @ONLY)
+  install(CODE "set(rcp2p_runtime_source \"$<TARGET_FILE:p2p>\")")
   install(SCRIPT ${CMAKE_CURRENT_BINARY_DIR}/install-runtime.cmake)
 endif()
