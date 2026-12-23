@@ -43,6 +43,58 @@
 
 namespace redclaw::net {
 
+bool sdp_has_attribute_line(std::string_view sdp, std::string_view attribute) {
+    if (attribute.empty()) {
+        return false;
+    }
+    std::size_t offset = 0;
+    while (offset < sdp.size()) {
+        const auto end = sdp.find_first_of("\r\n", offset);
+        auto line = sdp.substr(offset, end == std::string_view::npos ? sdp.size() - offset : end - offset);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        if (line.size() >= 2 && line[0] == 'a' && line[1] == '=' && line.substr(2) == attribute) {
+            return true;
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        offset = end + (sdp[end] == '\r' && end + 1 < sdp.size() && sdp[end + 1] == '\n' ? 2 : 1);
+    }
+    return false;
+}
+
+bool sdp_advertises_video_track_v1(std::string_view sdp, bool remote_is_offer) {
+    const auto token = remote_is_offer ? "x-rcv:1s" : "x-rcv:1r";
+    return sdp_has_attribute_line(sdp, token)
+        && sdp_has_attribute_line(sdp, "mid:v")
+        && sdp_has_attribute_line(sdp, "rtpmap:96 H264/90000")
+        && sdp_has_attribute_line(sdp, "rtpmap:98 H265/90000");
+}
+
+bool video_rtp_header_valid_tx(std::span<const std::uint8_t> packet) {
+    if (packet.size() < kVideoTrackMinPacketBytes || packet.size() > kVideoTrackMaxPacketBytes) {
+        return false;
+    }
+    if ((packet[0] >> 6) != 2) {
+        return false;
+    }
+    const auto payload_type = packet[1] & 0x7f;
+    return payload_type == 96 || payload_type == 98;
+}
+
+bool video_rtp_header_valid_rx(std::span<const std::uint8_t> packet) {
+    if (!video_rtp_header_valid_tx(packet)) {
+        return false;
+    }
+    const std::uint32_t ssrc = (static_cast<std::uint32_t>(packet[8]) << 24)
+        | (static_cast<std::uint32_t>(packet[9]) << 16)
+        | (static_cast<std::uint32_t>(packet[10]) << 8)
+        | static_cast<std::uint32_t>(packet[11]);
+    return ssrc == kVideoTrackSsrc;
+}
+
 namespace {
 
 constexpr std::size_t kDataChannelBufferedAmountLowThresholdBytes = 64 * 1024;
@@ -443,9 +495,23 @@ class IceConnectivityWrapper::Impl : public std::enable_shared_from_this<Impl> {
             std::chrono::steady_clock::now().time_since_epoch()).count());
     }
     static std::string fingerprint(std::string_view sdp) {
-        const auto begin = sdp.find("a=fingerprint:");
-        if (begin == std::string_view::npos) return {};
-        return std::string(sdp.substr(begin + 14, sdp.find_first_of("\r\n", begin) - begin - 14));
+        std::size_t offset = 0;
+        while (offset < sdp.size()) {
+            const auto end = sdp.find_first_of("\r\n", offset);
+            auto line = sdp.substr(offset, end == std::string_view::npos ? sdp.size() - offset : end - offset);
+            if (!line.empty() && line.back() == '\r') {
+                line.remove_suffix(1);
+            }
+            constexpr std::string_view prefix = "a=fingerprint:";
+            if (line.size() > prefix.size() && line.substr(0, prefix.size()) == prefix) {
+                return std::string(line.substr(prefix.size()));
+            }
+            if (end == std::string_view::npos) {
+                break;
+            }
+            offset = end + (sdp[end] == '\r' && end + 1 < sdp.size() && sdp[end + 1] == '\n' ? 2 : 1);
+        }
+        return {};
     }
     bool application_ready_locked() const { return !authentication_ || authentication_exposed_; }
     void send_authentication(std::unique_lock<std::mutex>& lock,
@@ -682,7 +748,11 @@ class IceConnectivityWrapper::Impl : public std::enable_shared_from_this<Impl> {
             s.diagnostic_locked(TransportDiagnosticLayer::kDataChannel, 1, false, "open", kind, state.generation);
             if (s.authentication_ && !s.authentication_exposed_) {
                 if (*kind == DataChannelKind::kControl) {
-                    const auto messages = s.authentication_->open(s.local_fingerprint_, s.remote_fingerprint_, auth_now());
+                    // Bind the SDP-advertised video mode into SCRAM so both
+                    // peers cryptographically agree before the MEDIA path flips.
+                    const auto video_mode = s.video_negotiated_ ? kVideoTrackBindingMode : std::string_view{};
+                    const auto messages = s.authentication_->open(
+                        s.local_fingerprint_, s.remote_fingerprint_, auth_now(), video_mode);
                     s.send_authentication(lock, messages);
                 }
                 return;
@@ -696,7 +766,11 @@ class IceConnectivityWrapper::Impl : public std::enable_shared_from_this<Impl> {
             auto& state = s.data_channels_[data_channel_index(*kind)];
             const bool announced = state.announced;
             state.open = false; state.announced = false; state.send_blocked = false;
-            const bool required = *kind == DataChannelKind::kControl || *kind == DataChannelKind::kMedia;
+            // When the native video track carries MEDIA, an unused MEDIA
+            // DataChannel may close without ending the authenticated session.
+            const bool media_on_track = *kind == DataChannelKind::kMedia && s.video_negotiated_;
+            const bool required = *kind == DataChannelKind::kControl
+                || (*kind == DataChannelKind::kMedia && !media_on_track);
             if (s.authentication_ && required) {
                 s.authentication_exposed_ = false;
                 if (s.authentication_->state() != security::ConnectionAuthState::kRejected) s.authentication_->reset();
@@ -735,7 +809,10 @@ class IceConnectivityWrapper::Impl : public std::enable_shared_from_this<Impl> {
                 s.send_authentication(lock, messages);
                 return;
             }
-            if (s.video_negotiated_ && *kind == DataChannelKind::kMedia) {
+            // Drop MEDIA DataChannel payloads only after authenticated video
+            // track activation; until then keep the mixed-version DC path.
+            if (s.video_negotiated_ && s.application_ready_locked()
+                && *kind == DataChannelKind::kMedia) {
                 return;
             }
             auto text_cb = s.data_channel_message_callback_;
@@ -772,13 +849,11 @@ public:
         track->onMessage(guarded(generation, {}, 0,
             [](Impl& self, auto& lock, rtc::message_variant message) {
                 const auto* data = std::get_if<rtc::binary>(&message);
-                if (!data || data->size() < 12 || data->size() > 1200
-                    || !self.video_negotiated_ || !self.application_ready_locked()) {
+                if (!data || !self.video_negotiated_ || !self.application_ready_locked()) {
                     return;
                 }
                 const auto* bytes = reinterpret_cast<const std::uint8_t*>(data->data());
-                const auto pt = bytes[1] & 0x7f;
-                if ((pt != 96 && pt != 98) || (bytes[0] >> 6) != 2) {
+                if (!video_rtp_header_valid_rx({bytes, data->size()})) {
                     return;
                 }
                 auto callback = self.data_channel_binary_message_callback_;
@@ -895,22 +970,18 @@ public:
             peer->onLocalDescription(guarded(generation, {}, 0, [mapping = config.udp_port_mapping](Impl& s, auto& lock, rtc::Description description) {
                 auto sdp = mapping ? with_mapped_udp_candidates(std::string(description), *mapping) : std::string(description);
                 if (s.video_requested_ && (s.initiates_offer_ || s.video_negotiated_)) {
-                    // One video source, no audio sync group and no MediaStream.
-                    // Keep the first server-reflexive candidate in the initial
-                    // encrypted DHT record without changing its wire budget.
-                    for (const auto* attribute : {"\na=group:LS ", "\na=msid-semantic:"}) {
-                        const auto pos = sdp.find(attribute);
-                        if (pos != std::string::npos) {
-                            const auto end = sdp.find('\n', pos + 1);
-                            if (end != std::string::npos) {
-                                sdp.erase(pos + 1, end - pos);
-                            }
+                    // Stamp a capability token before the first media line.
+                    // Do not strip BUNDLE / msid-semantic: peers that require
+                    // those attributes must keep a standards-compatible SDP.
+                    const char *token = s.initiates_offer_ ? "a=x-rcv:1s\r\n" : "a=x-rcv:1r\r\n";
+                    const auto crlf_media = sdp.find("\r\nm=");
+                    if (crlf_media != std::string::npos) {
+                        sdp.insert(crlf_media + 2, token);
+                    } else {
+                        const auto lf_media = sdp.find("\nm=");
+                        if (lf_media != std::string::npos) {
+                            sdp.insert(lf_media + 1, token);
                         }
-                    }
-                    const auto first_media = sdp.find("\nm=");
-                    if (first_media != std::string::npos) {
-                        sdp.insert(first_media + 1, s.initiates_offer_
-                            ? "a=x-rcv:1s\r\n" : "a=x-rcv:1r\r\n");
                     }
                 }
                 s.local_fingerprint_ = fingerprint(sdp);
@@ -927,7 +998,7 @@ public:
                     // channel. Do not advertise unused RTCP feedback modes.
                     video.rtpMap(96)->rtcpFbs.clear();
                     video.rtpMap(98)->rtcpFbs.clear();
-                    video.addSSRC(0x52435631, "v");
+                    video.addSSRC(kVideoTrackSsrc, "v");
                     bind_video(peer->addTrack(video), generation);
                 } else {
                     peer->onTrack(guarded(generation, {}, 0,
@@ -1035,13 +1106,11 @@ public:
                 std::lock_guard lock(mutex_);
                 if (current_locked(s.generation, {}, 0)) {
                     remote_description_ready_ = true;
-                    // A distinct answer token prevents an older endpoint
-                    // reflecting the offer from selecting a new wire format.
+                    // SDP match alone does not activate the MEDIA track path:
+                    // SCRAM channel binding must also agree (see open()).
+                    // Mixed-version peers without the token stay on DataChannel.
                     video_negotiated_ = video_requested_
-                        && sdp.find(offer ? "\na=x-rcv:1s\r\n" : "\na=x-rcv:1r\r\n") != std::string::npos
-                        && sdp.find("\na=mid:v\r\n") != std::string::npos
-                        && sdp.find("a=rtpmap:96 H264/90000") != std::string::npos
-                        && sdp.find("a=rtpmap:98 H265/90000") != std::string::npos;
+                        && sdp_advertises_video_track_v1(sdp, offer);
                     candidate_observations_locked(candidate_diagnostics_.set_description(false, sdp));
                 }
             }
@@ -1083,15 +1152,30 @@ public:
                 }
             }
             if (track) {
-                if (bytes.size() < 12 || bytes.size() > 1200 || (bytes[0] >> 6) != 2
-                    || !track->isOpen()) {
+                if (!video_rtp_header_valid_tx(bytes) || !track->isOpen()) {
                     assign_error("video_track_unavailable", error);
                     return false;
                 }
-                if (outcome) {
-                    *outcome = {};
+                try {
+                    const bool accepted = track->send(
+                        reinterpret_cast<const rtc::byte*>(bytes.data()), bytes.size());
+                    if (!accepted) {
+                        assign_error("video_track_send_failed", error);
+                        return false;
+                    }
+                    if (outcome) {
+                        // Track send has no SCTP bufferedAmount; report immediate
+                        // acceptance. Applications must pace to the 1200-byte
+                        // single-packet contract and recover via CONTROL.
+                        outcome->disposition = DataChannelSendDisposition::kImmediate;
+                        outcome->buffered_amount = 0;
+                    }
+                    assign_error({}, error);
+                    return true;
+                } catch (...) {
+                    assign_error("video_track_send_failed", error);
+                    return false;
                 }
-                return track->send(reinterpret_cast<const rtc::byte*>(bytes.data()), bytes.size());
             }
         }
         return send(kind, [&](rtc::DataChannel& channel) {
@@ -1194,12 +1278,17 @@ public:
         if (callback_owner_ == this) {
             // The owner will close the native handles. A library callback may
             // only invalidate them, never synchronously tear down its own stack.
+            // Clear video negotiation flags now so send/receive gates match the
+            // retired generation while native Track destruction stays deferred.
             std::lock_guard lock(mutex_);
             diagnostic_locked(TransportDiagnosticLayer::kLocalClose, static_cast<int>(state_), false, "deferred_callback_close");
             ++peer_generation_;
             authentication_exposed_ = false;
             if (authentication_) authentication_->reset();
             local_fingerprint_.clear(); remote_fingerprint_.clear();
+            video_track_.reset();
+            video_negotiated_ = false;
+            video_requested_ = false;
             for (auto& state : data_channels_) { ++state.generation; state.open = false; state.announced = false; state.send_blocked = false; }
             state_ = IceConnectionState::kClosed;
             remote_description_ready_ = false;
@@ -1385,6 +1474,15 @@ bool IceConnectivityWrapper::sendDataChannelBinaryMessage(
 }
 
 std::function<bool(std::span<const std::uint8_t>)> IceConnectivityWrapper::bindDataChannelBinarySender(DataChannelKind kind) {
+    // Match rcp2p_peer_send: when the authenticated video track is active,
+    // MEDIA binary sends use Track::send instead of the unused DataChannel.
+    if (kind == DataChannelKind::kMedia && impl_->video_track_active()) {
+        return [weak = std::weak_ptr<Impl>(impl_)](std::span<const std::uint8_t> bytes) {
+            const auto self = weak.lock();
+            return self && self->send_data_channel_binary_message(
+                DataChannelKind::kMedia, bytes, nullptr, nullptr);
+        };
+    }
     const auto bound = impl_->channel_snapshot(kind);
     if (!bound.channel || !bound.open) return {};
     return [weak = std::weak_ptr<Impl>(impl_), kind, bound](std::span<const std::uint8_t> bytes) {

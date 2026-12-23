@@ -126,6 +126,7 @@ void ConnectionAuthenticator::reset() {
     state_ = ConnectionAuthState::kPending; error_.clear(); phase_.clear();
     local_fingerprint_.clear(); remote_fingerprint_.clear(); epoch_.clear(); peer_epoch_.clear();
     nonce_.clear(); client_first_.clear(); server_first_.clear(); auth_message_.clear();
+    video_mode_.clear();
     erase_secret(server_signature_); deadline_ms_ = 0; sequence_ = 0;
 }
 Message ConnectionAuthenticator::frame(std::string step, std::string data) {
@@ -142,23 +143,35 @@ std::vector<Message> ConnectionAuthenticator::reject(std::string error, std::uin
     }
     return {frame("rejected", error_)};
 }
-std::vector<Message> ConnectionAuthenticator::open(std::string local, std::string remote, std::uint64_t now_ms) {
+std::vector<Message> ConnectionAuthenticator::open(
+    std::string local,
+    std::string remote,
+    std::uint64_t now_ms,
+    std::string_view video_mode) {
     reset(); epoch_ = encode(random_bytes(24));
     // Epochs are protocol tokens, so use a hex-independent base64url spelling.
     for (auto& c : epoch_) { if (c == '+') c = '-'; if (c == '/') c = '_'; }
     if (!ready() || epoch_.empty() || local.empty() || remote.empty()) return reject("connection_credentials_unavailable", now_ms);
     if (credential_.host && now_ms < cooldown_until_ms_) return reject("connection_auth_cooldown", now_ms);
+    if (!video_mode.empty() && video_mode != "track-v1") return reject("connection_password_rejected", now_ms);
     local_fingerprint_ = std::move(local); remote_fingerprint_ = std::move(remote);
+    video_mode_ = std::string(video_mode);
     state_ = ConnectionAuthState::kVerifying; phase_ = "hello"; deadline_ms_ = now_ms + kConnectionAuthTimeoutMs;
     auto hello = frame("hello", credential_.host ? "host" : "controller");
     hello.type = protocol::StreamControlMessageTypeV1::kHello;
     return {std::move(hello)};
 }
 std::string ConnectionAuthenticator::binding() const {
-    return "redclaw-dtls-endpoints-v1\nhost\n" + (credential_.host ? local_fingerprint_ : remote_fingerprint_)
+    std::string value = "redclaw-dtls-endpoints-v1\nhost\n"
+        + (credential_.host ? local_fingerprint_ : remote_fingerprint_)
         + "\ncontroller\n" + (credential_.host ? remote_fingerprint_ : local_fingerprint_)
         + "\nhost-epoch\n" + (credential_.host ? epoch_ : peer_epoch_)
         + "\ncontroller-epoch\n" + (credential_.host ? peer_epoch_ : epoch_);
+    if (!video_mode_.empty()) {
+        value += "\nvideo\n";
+        value += video_mode_;
+    }
+    return value;
 }
 void ConnectionAuthenticator::tick(std::uint64_t now_ms) {
     if (state_ == ConnectionAuthState::kVerifying && now_ms >= deadline_ms_) {

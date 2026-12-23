@@ -1,6 +1,7 @@
 #include "multi_admission.hpp"
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/rand.h>
 #include <charconv>
 #include <ctime>
@@ -118,6 +119,32 @@ bool verify(const Key &pub, std::string_view message, std::string_view signature
                             raw.size(),
                             reinterpret_cast<const uint8_t *>(message.data()),
                             message.size()) == 1;
+}
+
+std::string join_mac(std::string_view pairing_secret, std::string_view body) {
+    std::array<uint8_t, 32> digest{};
+    unsigned length = 0;
+    if (pairing_secret.empty() || body.empty() ||
+        !HMAC(EVP_sha256(),
+              pairing_secret.data(),
+              static_cast<int>(pairing_secret.size()),
+              reinterpret_cast<const unsigned char *>(body.data()),
+              body.size(),
+              digest.data(),
+              &length) ||
+        length != digest.size()) {
+        return {};
+    }
+    return hex(digest);
+}
+
+bool verify_join_mac(
+    std::string_view pairing_secret,
+    std::string_view body,
+    std::string_view mac_hex) {
+    const auto expected = join_mac(pairing_secret, body);
+    return !expected.empty() && expected.size() == mac_hex.size() &&
+           CRYPTO_memcmp(expected.data(), mac_hex.data(), expected.size()) == 0;
 }
 
 std::string session_secret(const Key &secret, const Key &peer, const std::string &context) {
@@ -277,12 +304,17 @@ int join(Endpoint &endpoint, const Key &trusted_key) {
             }
         }
         if (Clock::now() >= next_slot) {
-            auto payload = "J1|" + epoch + "|" + request + "|" + std::to_string(now() + record_ttl);
+            const auto expiry = std::to_string(now() + record_ttl);
+            auto body = "J1|" + epoch + "|" + request + "|" + expiry;
+            auto mac = join_mac(directory.pairing, body);
+            if (mac.empty()) {
+                return RCP2P_INTERNAL;
+            }
             put.emplace(*lane,
                         "slot/" + epoch + "/" + std::to_string(slot),
                         false,
                         instance,
-                        payload);
+                        body + "|" + mac);
             slot = (slot + 1) % slot_count;
             next_slot = Clock::now() + 28s + std::chrono::milliseconds(client_public[slot] * 13);
         }

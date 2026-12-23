@@ -35,8 +35,14 @@ public:
     ConnectionAuthenticator(const ConnectionAuthenticator&) = delete;
     ConnectionAuthenticator& operator=(const ConnectionAuthenticator&) = delete;
     void reset();
+    /* video_mode is empty for DataChannel media, or "track-v1" when both
+     * peers advertise the native video track in SDP. It is bound into the
+     * SCRAM channel binding so a signaling MITM cannot flip the wire format. */
     std::vector<protocol::StreamControlMessageV1> open(
-        std::string local_fingerprint, std::string remote_fingerprint, std::uint64_t now_ms);
+        std::string local_fingerprint,
+        std::string remote_fingerprint,
+        std::uint64_t now_ms,
+        std::string_view video_mode = {});
     std::vector<protocol::StreamControlMessageV1> receive(
         const protocol::StreamControlMessageV1& message, std::uint64_t now_ms);
     void tick(std::uint64_t now_ms);
@@ -44,6 +50,7 @@ public:
     [[nodiscard]] const std::string& error() const { return error_; }
     [[nodiscard]] bool host() const { return credential_.host; }
     [[nodiscard]] bool ready() const;
+    [[nodiscard]] const std::string& video_mode() const { return video_mode_; }
 private:
     protocol::StreamControlMessageV1 frame(std::string step, std::string data);
     std::vector<protocol::StreamControlMessageV1> reject(std::string error, std::uint64_t now_ms);
@@ -53,6 +60,7 @@ private:
     std::string error_, local_fingerprint_, remote_fingerprint_, epoch_, peer_epoch_;
     std::string nonce_, client_first_, server_first_, auth_message_, server_signature_;
     std::string phase_;
+    std::string video_mode_;
     std::uint64_t deadline_ms_ = 0, cooldown_until_ms_ = 0, sequence_ = 0;
     unsigned failures_ = 0;
 };
