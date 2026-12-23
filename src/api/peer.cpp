@@ -1,5 +1,6 @@
 #include "c_error.hpp"
 #include "redclaw/net/net_module.h"
+#include <cstdio>
 #include <memory>
 using namespace redclaw::net;
 using rcp2p_internal::guarded;
@@ -23,6 +24,12 @@ void rcp2p_peer_destroy(rcp2p_peer *p) { delete p; }
 void rcp2p_peer_enable_video_v1(rcp2p_peer *peer, int32_t enabled) {
     if (peer) {
         peer->video_track = enabled == 1;
+        if (peer->diagnostic && peer->video_track) {
+            std::fputs(
+                "rcp2p: diagnostic_mode=1 with video track skips SCRAM; "
+                "MEDIA is not cryptographically bound. Use production credentials.\n",
+                stderr);
+        }
     }
 }
 int32_t rcp2p_peer_video_active_v1(rcp2p_peer *peer) {
@@ -43,6 +50,11 @@ int32_t rcp2p_peer_start(rcp2p_peer *p, const rcp2p_peer_config *c, rcp2p_error 
         if (!p->diagnostic && !p->authenticated_config) {
             error = "connection_credentials_unavailable";
             return 0;
+        }
+        if (p->diagnostic && p->video_track) {
+            std::fputs(
+                "rcp2p: refusing silent diagnostic video gather; MEDIA path is unauthenticated.\n",
+                stderr);
         }
         IceGatheringConfig cfg;
         cfg.data_channels.clear();

@@ -15,7 +15,7 @@
 3. 运行 `multi_echo_server my-service host.key 45000`。两个客户端分别运行 `multi_echo_client my-service host.pub client-A` 和 `multi_echo_client my-service host.pub client-B`。要保持连接用于并发验证，在客户端设置 `RCP2P_ECHO_INTERACTIVE=1`，收到回显后输入 `next` 再发一次，输入 `quit` 退出。服务端持续接待其他客户端，通过 Ctrl+C 结束监听。
 4. 验收时核对各客户端的 `binary_echo=passed`、`selected_path` 和 `server_candidate_port`。两个异网客户端的直连记录应指向同一个服务端公网端口。
 
-一个进程可运行一个多客户端监听器。当前服务端使用 libjuice 的 UDP 复用模式，支持手工映射和 UPnP 直连。该后端的服务端侧 TURN 配置会返回 `RCP2P_INVALID`。已配置在线人数上限时，已接纳和正在握手的会话共同占用名额，额满回执对应 `RCP2P_LIMIT`。并行握手、短期发现记录和每个客户端的收发队列各有资源预算。客户端在发现截止时间内未收到有效回执会得到 `RCP2P_TIMEOUT`。
+一个进程可运行一个多客户端监听器。当前服务端使用 libjuice 的 UDP 复用模式，支持手工映射和 UPnP 直连。该后端的服务端侧 TURN 配置会返回 `RCP2P_INVALID`；NAT 穿透依赖 ICE，DHT 使用独立的出站 UDP。发现加入使用四个 DHT 槽位。已配置在线人数上限时，已接纳和正在握手的会话共同占用名额，额满回执对应 `RCP2P_LIMIT`。并行握手、短期发现记录和每个客户端的收发队列各有资源预算。客户端在发现截止时间内未收到有效回执会得到 `RCP2P_TIMEOUT`。
 
 在自己的应用中，用 `rcp2p_server_listen_multi` 创建监听器。用一个线程调用 `rcp2p_server_wait_event`，在 `RCP2P_MESSAGE` 上向 `view.session` 发送回复，在 `RCP2P_CLOSED` 上释放应用保留的该会话引用。客户端使用 `rcp2p_client_connect_multi`，其余事件读取、发送和关闭操作与原来相同。[公开 C 接口](include/rcp2p/rcp2p.h) · [纯 C 回显示例](examples/multi_echo.c)
 
@@ -92,10 +92,13 @@ One consuming thread waits for events. Payload and session are borrowed until ev
 
 Version 0.3.1 adds `RCP2P_VIDEO_TRACK_V1` without changing existing C structs.
 Both roles call `rcp2p_peer_enable_video_v1(peer, 1)` before starting the peer.
-After authentication, check `rcp2p_peer_video_active_v1`. When active, the
-offerer sends individual H.264 or HEVC RTP packets on MEDIA and the SDK
-protects them with SRTP. Peers that omit the option keep DataChannel media.
-The reliable CONTROL channel remains available in either case.
+After authentication, check `rcp2p_peer_video_active_v1`. Video mode is bound
+into SCRAM so both peers agree before the MEDIA path switches to SRTP. When
+active, the offerer sends individual H.264 or HEVC RTP packets (12..1200 bytes,
+PT 96/98, SSRC `0x52435631`) on MEDIA. Larger NALUs must be fragmented by the
+application. Peers that omit the option keep DataChannel media. The reliable
+CONTROL channel remains available in either case. Do not combine
+`diagnostic_mode=1` with video.
 
 Desktop applications with an existing signaling state machine can include
 `rcp2p/peer.h` and `rcp2p/discovery.h`. A peer owns the native connection and

@@ -150,11 +150,17 @@ typedef struct rcp2p_multi_client_options {
  * Initialize both struct_size fields. Supply a fixed endpoint.ice_udp_port
  * and the service verifier. READY means the shared UDP socket and DHT
  * listener are ready locally. One thread consumes events for all sessions.
- * ACCEPTED, MESSAGE, WRITABLE and CLOSED identify their session. Reply on
- * that session; retain it to use after event release. A client disconnect
- * leaves the listener open. After server_close, drain events until END,
- * join application callers and release the server. Server-side TURN is
- * unsupported in this mode. Startup failure produces CONNECT_FAILED. */
+ * Concurrent wait_event with server_release/client_release is undefined for
+ * the thin C handle; release closes, joins workers, then frees. Event views
+ * remain valid until event_release even after endpoint release when the
+ * event was obtained earlier. ACCEPTED, MESSAGE, WRITABLE and CLOSED
+ * identify their session. Reply on that session; retain it to use after
+ * event release. A client disconnect leaves the listener open. After
+ * server_close, drain events until END, join application callers and release
+ * the server. Server-side TURN is unsupported; NAT traversal relies on ICE
+ * plus a separately reachable DHT UDP path. Join discovery uses four DHT
+ * slots keyed by the client public material. Startup failure produces
+ * CONNECT_FAILED. */
 RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_server_listen_multi(
     const rcp2p_multi_server_options_t *options,
     rcp2p_server_t **out_server);
@@ -213,10 +219,13 @@ RCP2P_API uint32_t RCP2P_CALL rcp2p_client_progress(const rcp2p_client_t *client
  * OK transfers one event to the caller. TIMEOUT means no event in this
  * interval (0 polls). A client or one-to-one server returns END after its
  * terminal event. A multi-server keeps delivering events for other sessions.
- * Read view.reason on terminal events. Release MESSAGE events promptly: the
- * receive budget includes messages still held by callers. The session and
- * data in a view remain borrowed until event_release. Copy data if needed
- * later, or retain the session before releasing the event.
+ * Call wait_event from a single consumer thread. Do not call release on the
+ * same handle from another thread while wait_event is blocked; after close,
+ * drain then release on the owning thread. Read view.reason on terminal
+ * events. Release MESSAGE events promptly: the receive budget includes
+ * messages still held by callers. The session and data in a view remain
+ * borrowed until event_release. Copy data if needed later, or retain the
+ * session before releasing the event.
  */
 RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_server_wait_event(
     rcp2p_server_t *server,
@@ -269,7 +278,10 @@ RCP2P_API rcp2p_result_t RCP2P_CALL rcp2p_session_get_udp_ports(
  * Each retained reference requires one session_release. Closing ends the
  * connection; releasing drops ownership. To tear down an endpoint, call
  * close, stop/join application callers including its event consumer, then
- * release the endpoint. Its release joins the SDK worker.
+ * release the endpoint. Release joins the SDK worker (and the multi-listener
+ * worker). Double release of the same handle is undefined. A wait_event
+ * call that already holds the internal lifetime object returns END once
+ * release has marked the handle closed.
  */
 RCP2P_API void RCP2P_CALL rcp2p_session_retain(rcp2p_session_t *session);
 RCP2P_API void RCP2P_CALL rcp2p_session_release(rcp2p_session_t *session);

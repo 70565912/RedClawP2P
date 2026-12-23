@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <unordered_map>
+#include <vector>
 
 namespace sdk {
 namespace {
@@ -87,7 +88,7 @@ bool MultiListener::admit(const std::string &request, std::string name, std::str
         }
     }
     if (stopped(*control_) || (limit_ && active >= limit_) ||
-        pending >= admission::max_handshakes || retired >= max_events) {
+        pending >= admission::max_handshakes || retired >= max_retired_sessions) {
         return false;
     }
     auto endpoint = std::make_shared<Endpoint>(options, true);
@@ -110,23 +111,63 @@ bool MultiListener::admit(const std::string &request, std::string name, std::str
 
 void MultiListener::reap() {
     std::lock_guard lock(sessions_mutex_);
+    std::vector<Endpoint *> drop;
+    size_t retired = 0;
     for (auto &[raw, entry] : sessions_) {
         auto &endpoint = *entry.session->endpoint;
         bool detached;
         bool ending;
         bool finished;
+        bool terminal_delivered;
         {
             std::lock_guard state(endpoint.mutex);
             detached = endpoint.detached_transport;
             ending = endpoint.ending;
             finished = endpoint.finished;
+            terminal_delivered = endpoint.terminal_delivered;
         }
         if ((detached || finished) && endpoint.worker.joinable()) {
             endpoint.worker.join();
         }
         if (detached && ending && !finished) {
             endpoint.finish();
+            finished = true;
         }
+        if (ending) {
+            ++retired;
+            // Prefer normal CLOSED delivery; only force-drop after the
+            // consumer already observed the terminal event, or when the
+            // retired backlog would otherwise starve new admissions.
+            if (finished && terminal_delivered) {
+                drop.push_back(raw);
+            }
+        }
+    }
+    if (retired > max_retired_sessions) {
+        for (auto &[raw, entry] : sessions_) {
+            auto &endpoint = *entry.session->endpoint;
+            bool ending;
+            bool finished;
+            {
+                std::lock_guard state(endpoint.mutex);
+                ending = endpoint.ending;
+                finished = endpoint.finished;
+            }
+            if (ending && finished) {
+                drop.push_back(raw);
+            }
+            if (drop.size() >= retired - max_retired_sessions) {
+                break;
+            }
+        }
+    }
+    for (auto *raw : drop) {
+        auto it = sessions_.find(raw);
+        if (it == sessions_.end()) {
+            continue;
+        }
+        wake_->forget(*raw);
+        sessions_.erase(it);
     }
 }
 
@@ -229,9 +270,14 @@ void MultiListener::listen() {
                                     seen[slot]);
                 auto parts = fields(request);
                 Key client_public{};
-                if (parts.size() != 4 || parts[0] != "J1" || parts[1] != epoch ||
+                if (parts.size() != 5 || parts[0] != "J1" || parts[1] != epoch ||
                     !fresh(parts[3]) || !parse_key(parts[2], client_public) ||
                     replies.contains(parts[2])) {
+                    continue;
+                }
+                const auto signed_body =
+                    parts[0] + "|" + parts[1] + "|" + parts[2] + "|" + parts[3];
+                if (!verify_join_mac(directory.pairing, signed_body, parts[4])) {
                     continue;
                 }
                 // Bound unpublished replies and replay state independently of online sessions.
@@ -404,25 +450,27 @@ int start_multi_server(const rcp2p_multi_server_options_t *options,
             return RCP2P_INVALID;
         }
         auto server = std::make_unique<rcp2p_server>();
-        server->endpoint = std::make_shared<Endpoint>(options->endpoint, true);
+        auto endpoint = std::make_shared<Endpoint>(options->endpoint, true);
         if (options->mapped_public_ipv4) {
-            if (options->endpoint.enable_upnp || !net::valid_mapping_ipv4(server->endpoint->bind) ||
+            if (options->endpoint.enable_upnp || !net::valid_mapping_ipv4(endpoint->bind) ||
                 !net::valid_mapping_ipv4(options->mapped_public_ipv4)) {
                 return RCP2P_INVALID;
             }
-            server->endpoint->mapping = net::IceUdpPortMapping{
-                server->endpoint->bind,
-                server->endpoint->port,
+            endpoint->mapping = net::IceUdpPortMapping{
+                endpoint->bind,
+                endpoint->port,
                 options->mapped_public_ipv4,
-                options->mapped_public_port ? options->mapped_public_port : server->endpoint->port};
+                options->mapped_public_port ? options->mapped_public_port : endpoint->port};
         } else if (options->mapped_public_port) {
             return RCP2P_INVALID;
         }
-        server->endpoint->discovery = std::move(discovery);
-        server->listener = std::make_shared<MultiListener>(server->endpoint,
-                                                           options->private_seed,
-                                                           options->max_sessions);
-        server->listener->start();
+        endpoint->discovery = std::move(discovery);
+        auto listener = std::make_shared<MultiListener>(endpoint,
+                                                        options->private_seed,
+                                                        options->max_sessions);
+        listener->start();
+        server->state->endpoint = std::move(endpoint);
+        server->state->listener = std::move(listener);
         *out = server.release();
         return RCP2P_OK;
     } catch (...) {
@@ -448,7 +496,7 @@ int start_multi_client(const rcp2p_multi_client_options_t *options,
         admission::Key key{};
         std::copy_n(options->public_key, key.size(), key.begin());
         auto session = std::make_unique<rcp2p_session>(endpoint);
-        client->endpoint = endpoint;
+        client->state->endpoint = endpoint;
         endpoint->worker = std::jthread([raw = endpoint.get(), key] {
             try {
                 if (!raw->discovery) {
@@ -465,7 +513,7 @@ int start_multi_client(const rcp2p_multi_client_options_t *options,
             }
             raw->finish();
         });
-        client->session = session.release();
+        client->state->session = session.release();
         *out = client.release();
         return RCP2P_OK;
     } catch (...) {

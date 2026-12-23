@@ -121,12 +121,102 @@ template<class T> int start(const rcp2p_options_t* o, T** out, bool host) noexce
         auto handle=std::make_unique<T>();
         auto ctx=std::make_shared<sdk::Endpoint>(*o,host);
         auto session=std::make_unique<rcp2p_session>(ctx);
-        handle->endpoint=ctx;
+        handle->state->endpoint=ctx;
         ctx->worker=std::jthread([ptr=ctx.get()] {ptr->run();});
-        handle->session=session.release();
+        handle->state->session=session.release();
         *out=handle.release();
         return RCP2P_OK;
     } catch (...) { return RCP2P_INTERNAL; }
+}
+
+std::shared_ptr<rcp2p_endpoint_state> live_state(rcp2p_server_t *h) {
+    return h ? h->state : nullptr;
+}
+std::shared_ptr<rcp2p_endpoint_state> live_state(rcp2p_client_t *h) {
+    return h ? h->state : nullptr;
+}
+
+template<class T>
+int wait_handle(T *handle, uint32_t ms, rcp2p_event_t **out) noexcept {
+    auto state = live_state(handle);
+    if (!state) {
+        return RCP2P_INVALID;
+    }
+    std::shared_ptr<sdk::MultiListener> listener;
+    std::shared_ptr<sdk::Endpoint> endpoint;
+    rcp2p_session *session = nullptr;
+    {
+        std::lock_guard lock(state->mutex);
+        if (state->closed) {
+            return RCP2P_END;
+        }
+        listener = state->listener;
+        endpoint = state->endpoint;
+        session = state->session;
+    }
+    if (listener) {
+        return listener->wait(ms, out);
+    }
+    return sdk::wait_session(endpoint, session, ms, out);
+}
+
+template<class T>
+void close_handle(T *h) {
+    auto state = live_state(h);
+    if (!state) {
+        return;
+    }
+    std::shared_ptr<sdk::MultiListener> listener;
+    std::shared_ptr<sdk::Endpoint> endpoint;
+    {
+        std::lock_guard lock(state->mutex);
+        if (state->closed) {
+            return;
+        }
+        listener = state->listener;
+        endpoint = state->endpoint;
+    }
+    if (listener) {
+        listener->close();
+        return;
+    }
+    if (endpoint) {
+        endpoint->stop(RCP2P_OK);
+    }
+}
+
+template<class T>
+void release_handle(T *h) {
+    if (!h) {
+        return;
+    }
+    auto state = h->state;
+    std::shared_ptr<sdk::MultiListener> listener;
+    std::shared_ptr<sdk::Endpoint> endpoint;
+    rcp2p_session *session = nullptr;
+    {
+        std::lock_guard lock(state->mutex);
+        if (state->closed) {
+            delete h;
+            return;
+        }
+        state->closed = true;
+        listener = std::move(state->listener);
+        endpoint = std::move(state->endpoint);
+        session = state->session;
+        state->session = nullptr;
+    }
+    if (listener) {
+        listener->close();
+        listener.reset();
+    } else if (endpoint) {
+        endpoint->stop(RCP2P_OK);
+        if (endpoint->worker.joinable()) {
+            endpoint->worker.join();
+        }
+    }
+    rcp2p_session_release(session);
+    delete h;
 }
 }
 int sdk::wait_session(
@@ -163,19 +253,6 @@ int sdk::wait_session(
         return RCP2P_OK;
     } catch (...) { return RCP2P_INTERNAL; }
 }
-namespace {
-template<class T> int wait(T* handle, uint32_t ms, rcp2p_event_t** out) noexcept {
-    return sdk::wait_session(handle ? handle->endpoint : nullptr, handle ? handle->session : nullptr, ms, out);
-}
-template<class T> void close(T* h) { if (h) h->endpoint->stop(RCP2P_OK); }
-template<class T> void release(T* h) {
-    if (!h) return;
-    close(h);
-    if (h->endpoint->worker.joinable()) h->endpoint->worker.join();
-    rcp2p_session_release(h->session);
-    delete h;
-}
-}
 rcp2p_event::~rcp2p_event() {
     if (owner && item.kind==RCP2P_MESSAGE) {
         std::lock_guard lock(owner->mutex);
@@ -199,15 +276,28 @@ int32_t rcp2p_make_verifier(const char* pw,char* out,size_t capacity) {
 }
 int32_t rcp2p_server_listen(const rcp2p_options_t* o,rcp2p_server_t** h) { return start(o,h,true); }
 int32_t rcp2p_client_connect(const rcp2p_options_t* o,rcp2p_client_t** h) { return start(o,h,false); }
-uint32_t rcp2p_server_progress(const rcp2p_server_t* h) { return h ? h->endpoint->progress.load() : 0; }
-uint32_t rcp2p_client_progress(const rcp2p_client_t* h) { return h ? h->endpoint->progress.load() : 0; }
-int32_t rcp2p_server_wait_event(rcp2p_server_t* h,uint32_t ms,rcp2p_event_t** out) {
-    if (h && h->listener) {
-        return h->listener->wait(ms, out);
+uint32_t rcp2p_server_progress(const rcp2p_server_t* h) {
+    auto state = h ? h->state : nullptr;
+    if (!state) {
+        return 0;
     }
-    return wait(h, ms, out);
+    std::lock_guard lock(state->mutex);
+    return state->endpoint ? state->endpoint->progress.load() : 0;
 }
-int32_t rcp2p_client_wait_event(rcp2p_client_t* h,uint32_t ms,rcp2p_event_t** out) {return wait(h,ms,out);}
+uint32_t rcp2p_client_progress(const rcp2p_client_t* h) {
+    auto state = h ? h->state : nullptr;
+    if (!state) {
+        return 0;
+    }
+    std::lock_guard lock(state->mutex);
+    return state->endpoint ? state->endpoint->progress.load() : 0;
+}
+int32_t rcp2p_server_wait_event(rcp2p_server_t* h,uint32_t ms,rcp2p_event_t** out) {
+    return wait_handle(h, ms, out);
+}
+int32_t rcp2p_client_wait_event(rcp2p_client_t* h,uint32_t ms,rcp2p_event_t** out) {
+    return wait_handle(h, ms, out);
+}
 int32_t rcp2p_event_read(const rcp2p_event_t* ev,rcp2p_event_view_t* v) {
     if (!ev || !v || v->struct_size<sizeof(*v)) return RCP2P_INVALID;
     *v={sizeof(*v),ev->item.kind,ev->reason,ev->session,RCP2P_DATA,RCP2P_BINARY,ev->item.data.data(),ev->item.data.size()};
@@ -265,19 +355,7 @@ int32_t rcp2p_session_send(rcp2p_session_t* s,uint32_t ch,uint32_t type,const vo
         return e->ice.sendDataChannelBinaryMessage(sdk::data_channel,{static_cast<const uint8_t*>(data),size}) ? RCP2P_OK : RCP2P_NETWORK;
     } catch (...) {return RCP2P_INTERNAL;}
 }
-void rcp2p_server_close(rcp2p_server_t* h) {
-    if (h && h->listener) {
-        h->listener->close();
-        return;
-    }
-    close(h);
-}
-void rcp2p_client_close(rcp2p_client_t* h) {close(h);}
-void rcp2p_server_release(rcp2p_server_t* h) {
-    if (h && h->listener) {
-        delete h;
-        return;
-    }
-    release(h);
-}
-void rcp2p_client_release(rcp2p_client_t* h) {release(h);}
+void rcp2p_server_close(rcp2p_server_t* h) { close_handle(h); }
+void rcp2p_client_close(rcp2p_client_t* h) { close_handle(h); }
+void rcp2p_server_release(rcp2p_server_t* h) { release_handle(h); }
+void rcp2p_client_release(rcp2p_client_t* h) { release_handle(h); }

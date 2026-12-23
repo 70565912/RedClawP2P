@@ -16,6 +16,8 @@ using Clock = std::chrono::steady_clock;
 inline constexpr auto data_channel = net::DataChannelKind::kTransfer;
 inline constexpr size_t max_bytes = 4*1024*1024;
 inline constexpr size_t max_events = 512;
+/* Ending sessions awaiting CLOSED delivery. Independent of the message queue. */
+inline constexpr size_t max_retired_sessions = 64;
 inline constexpr size_t max_message = 64*1024;
 struct Item { uint32_t kind; std::vector<uint8_t> data; };
 class DiscoveryBackend;
@@ -72,12 +74,21 @@ struct rcp2p_session {
     std::shared_ptr<sdk::Endpoint> endpoint;
     explicit rcp2p_session(std::shared_ptr<sdk::Endpoint> e) : endpoint(std::move(e)) {}
 };
-struct rcp2p_server {
+/* Shared lifetime so wait_event can outlive a concurrent release of the
+ * thin C handle without UAF. release marks closed, then drains workers. */
+struct rcp2p_endpoint_state {
+    std::mutex mutex;
+    bool closed = false;
     std::shared_ptr<sdk::Endpoint> endpoint;
-    rcp2p_session* session = nullptr;
+    rcp2p_session *session = nullptr;
     std::shared_ptr<sdk::MultiListener> listener;
 };
-struct rcp2p_client { std::shared_ptr<sdk::Endpoint> endpoint; rcp2p_session* session=nullptr; };
+struct rcp2p_server {
+    std::shared_ptr<rcp2p_endpoint_state> state = std::make_shared<rcp2p_endpoint_state>();
+};
+struct rcp2p_client {
+    std::shared_ptr<rcp2p_endpoint_state> state = std::make_shared<rcp2p_endpoint_state>();
+};
 struct rcp2p_event {
     std::shared_ptr<sdk::Endpoint> owner;
     rcp2p_session* session=nullptr;

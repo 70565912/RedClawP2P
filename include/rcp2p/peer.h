@@ -148,6 +148,8 @@ typedef struct {
 /*
  * In production use 0 and configure credentials before gathering.
  * diagnostic_mode=1 explicitly permits unauthenticated diagnostic peer pairs.
+ * Combining diagnostic_mode=1 with rcp2p_peer_enable_video_v1 is unsafe: the
+ * MEDIA path is not SCRAM-bound. Prefer credentials for any video session.
  */
 RCP2P_API rcp2p_peer *rcp2p_peer_create(int32_t diagnostic_mode);
 
@@ -156,9 +158,16 @@ RCP2P_API void rcp2p_peer_destroy(rcp2p_peer *peer);
 #define RCP2P_VIDEO_TRACK_V1 1
 /* Before peer_start on both roles, pass 1 to offer or accept a native video
  * track for MEDIA. Disabled by default. CONTROL stays on its data channel.
- * When active the offerer sends one RTP packet per binary send (12..1200
- * bytes, H.264 PT 96 or HEVC PT 98). The receiving transport thread lends
- * the decrypted packet to the MEDIA binary callback until it returns. */
+ * Video mode is confirmed inside SCRAM channel binding after both SDPs
+ * advertise the track token; mixed-version peers stay on the MEDIA
+ * DataChannel. When active the offerer sends one RTP packet per binary send
+ * (12..1200 bytes, H.264 PT 96 or HEVC PT 98, SSRC 0x52435631). Packets
+ * larger than 1200 bytes must be fragmented by the application (for example
+ * FU-A). The receiving transport thread lends the decrypted packet to the
+ * MEDIA binary callback until it returns. Track sends report immediate
+ * acceptance with no SCTP bufferedAmount; pace to the single-packet MTU and
+ * recover loss on CONTROL. bind_sender for MEDIA follows the same track path
+ * once video is active. */
 RCP2P_API void rcp2p_peer_enable_video_v1(rcp2p_peer *peer, int32_t enabled);
 
 /* Query after authentication and before choosing the media packet format.
@@ -226,7 +235,10 @@ RCP2P_API int32_t rcp2p_peer_subscribe(
  * Set binary to send raw bytes; zero selects text. For a successful binary
  * send, send_info.queued distinguishes immediate (0) from queued (1).
  * threshold sets the buffered-low threshold in bytes; subscribe to WRITABLE
- * and inspect channel_stats when applying backpressure.
+ * and inspect channel_stats when applying backpressure. On an active video
+ * track, MEDIA binary sends use RTP and report disposition immediate with
+ * buffered_amount 0; DataChannel WOULD_BLOCK semantics do not apply. Pace
+ * MEDIA to at most one 12..1200 byte packet per send.
  */
 RCP2P_API int32_t rcp2p_peer_send(
     rcp2p_peer *peer,

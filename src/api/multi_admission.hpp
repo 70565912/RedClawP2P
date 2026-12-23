@@ -22,6 +22,12 @@ void random_key(Key &out);
 std::string sign(const Key &seed, std::string_view message);
 bool verify(const Key &pub, std::string_view message, std::string_view signature);
 std::string session_secret(const Key &secret, const Key &peer, const std::string &context);
+/* HMAC-SHA256 hex over the J1 body, keyed by the discovery pairing secret. */
+std::string join_mac(std::string_view pairing_secret, std::string_view body);
+bool verify_join_mac(
+    std::string_view pairing_secret,
+    std::string_view body,
+    std::string_view mac_hex);
 
 struct Directory {
     std::string scope;

@@ -165,6 +165,19 @@ enum class RemoteCandidateApplyOutcome {
 };
 
 enum class SelectedPath { kUnknown, kDirect, kRelay };
+
+/* Fixed SSRC advertised for the opt-in MEDIA video track (ASCII "RCV1"). */
+inline constexpr std::uint32_t kVideoTrackSsrc = 0x52435631;
+inline constexpr std::size_t kVideoTrackMinPacketBytes = 12;
+inline constexpr std::size_t kVideoTrackMaxPacketBytes = 1200;
+inline constexpr std::string_view kVideoTrackBindingMode = "track-v1";
+
+/* Line-oriented SDP attribute checks. Tolerates both LF and CRLF endings. */
+[[nodiscard]] bool sdp_has_attribute_line(std::string_view sdp, std::string_view attribute);
+[[nodiscard]] bool sdp_advertises_video_track_v1(std::string_view sdp, bool remote_is_offer);
+[[nodiscard]] bool video_rtp_header_valid_tx(std::span<const std::uint8_t> packet);
+[[nodiscard]] bool video_rtp_header_valid_rx(std::span<const std::uint8_t> packet);
+
 class IceConnectivityWrapper {
 public:
 	IceConnectivityWrapper();
